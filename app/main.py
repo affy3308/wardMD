@@ -54,7 +54,7 @@ def _signature(expires: str) -> str:
 
 
 def _make_session() -> str:
-    expires = str(int(time.time()) + 30 * 86400)
+    expires = str(int(time.time() + 30 * 86400))
     return f"{expires}.{_signature(expires)}"
 
 
@@ -183,7 +183,7 @@ async def lifespan(_: FastAPI):
         task.add_done_callback(background_tasks.discard)
     if await asyncio.to_thread(db.is_empty):
         start_background_parser("backfill")
-    elif config.MOONSHOT_API_KEY:
+    else:
         task = asyncio.create_task(resume_ai_work())
         background_tasks.add(task)
         task.add_done_callback(background_tasks.discard)
@@ -237,7 +237,7 @@ async def login(request: Request, password: str = Form(...)):
     now = time.time()
     attempts = [stamp for stamp in login_attempts.get(client, []) if now - stamp < 300]
     if len(attempts) >= 8:
-        return login_response("Слишком много попыток. Подождите 5 минут.", 429)
+        return login_response("Слишком много запросов. Подождите 5 минут.", 429)
     if not secrets.compare_digest(password, config.APP_PASSWORD):
         attempts.append(now)
         login_attempts[client] = attempts
@@ -272,7 +272,8 @@ async def api_status():
         "public_access": config.PUBLIC_ACCESS,
         "archive_start": config.ARCHIVE_START.isoformat(),
         "ai_configured": bool(config.MOONSHOT_API_KEY),
-        "translation_provider": "google_free",
+        "translation_provider": "free_google_local",
+        "translation_local_ready": translator.local_ready,
         "proxy_configured": bool(config.PARSER_PROXY_URLS),
         "proxy_channels": len(config.PARSER_PROXY_URLS),
         "configured_sources": {

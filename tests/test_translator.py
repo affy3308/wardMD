@@ -6,7 +6,15 @@ from unittest.mock import patch
 
 from app import config
 from app.db import Database
-from app.translator import ArticleTranslator, TranslationError, parse_google_translation, translation_chunks
+from app.translator import (
+    ArticleTranslator,
+    LocalEnglishRussianTranslator,
+    TranslationError,
+    local_translation_segments,
+    parse_google_translation,
+    translation_chunks,
+)
+from deploy.install_translation_model import REQUIRED_FILES, model_ready
 
 
 def foreign_article():
@@ -45,6 +53,19 @@ class FakeGoogleClient:
         return None
 
 
+class FakeLocalTranslator:
+    def __init__(self, error=False):
+        self.error = error
+        self.calls = []
+        self.ready = True
+
+    def translate(self, text):
+        self.calls.append(text)
+        if self.error:
+            raise RuntimeError("local model failure")
+        return f"Локально: {text}"
+
+
 class ConcurrentGoogleClient:
     def __init__(self):
         self.active = 0
@@ -68,8 +89,9 @@ class TranslatorTests(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.db = Database(Path(self.temp.name) / "translation.db")
         self.db.save_articles([foreign_article()])
+        self.local = FakeLocalTranslator()
         with patch("app.config.MOONSHOT_API_KEY", ""):
-            self.translator = ArticleTranslator(self.db)
+            self.translator = ArticleTranslator(self.db, local_translator=self.local)
 
     async def asyncTearDown(self):
         await self.translator.close()
@@ -86,14 +108,31 @@ class TranslatorTests(unittest.IsolatedAsyncioTestCase):
         article = self.db.get_articles([1])[0]
         self.assertEqual(article["translation_status"], "translated")
         self.assertEqual(article["title_ru"], "Перевод: A Matter sensor for smart homes")
+        self.assertEqual(self.local.calls, [])
 
     async def test_failure_is_recorded_and_original_is_preserved(self):
         self.translator.client = FakeGoogleClient(error=True)
+        self.local.error = True
         self.assertEqual(await self.translator.translate_pending(), 0)
         article = self.db.get_articles([1])[0]
         self.assertEqual(article["translation_status"], "failed")
         self.assertEqual(article["title"], "A Matter sensor for smart homes")
         self.assertIn("temporary API failure", article["translation_error"])
+        self.assertIn("local model failure", article["translation_error"])
+
+    async def test_local_fallback_is_saved_and_web_circuit_opens(self):
+        second = foreign_article()
+        second["url"] = "https://example.com/matter-second"
+        second["title"] = "A second Matter sensor"
+        self.db.save_articles([second])
+        client = FakeGoogleClient(error=True)
+        self.translator.client = client
+        self.assertEqual(await self.translator.translate_pending(), 2)
+        articles = self.db.get_articles([1, 2])
+        self.assertTrue(all(article["translation_status"] == "translated" for article in articles))
+        self.assertEqual(articles[0]["title_ru"], "Локально: A Matter sensor for smart homes")
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(len(self.local.calls), 6)
 
     async def test_long_text_is_chunked_without_loss(self):
         text = "alpha " * 500
@@ -101,6 +140,28 @@ class TranslatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(len(chunks), 1)
         self.assertTrue(all(len(chunk) <= 500 for chunk in chunks))
         self.assertEqual(" ".join(chunks), text.strip())
+
+    async def test_local_segments_preserve_text(self):
+        text = "First smart home sensor. Second Matter device! Third Thread router?"
+        segments = local_translation_segments(text, 40)
+        self.assertGreater(len(segments), 1)
+        self.assertTrue(all(len(segment) <= 40 for segment in segments))
+        self.assertEqual(" ".join(segments), text)
+
+    async def test_missing_local_model_is_not_ready(self):
+        local = LocalEnglishRussianTranslator(Path(self.temp.name) / "missing-model")
+        self.assertFalse(local.ready)
+        with self.assertRaises(TranslationError):
+            local.translate("Smart home")
+
+    async def test_model_installer_accepts_only_complete_files(self):
+        directory = Path(self.temp.name) / "model"
+        self.assertFalse(model_ready(directory))
+        for relative in REQUIRED_FILES:
+            path = directory / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"model")
+        self.assertTrue(model_ready(directory))
 
     async def test_quota_error_is_public_safe(self):
         error = RuntimeError("org-example <ak-prefix> insufficient balance secret-full")

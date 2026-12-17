@@ -1,5 +1,8 @@
 import asyncio
 import logging
+import re
+import threading
+from pathlib import Path
 
 import httpx
 
@@ -31,6 +34,29 @@ def translation_chunks(text: str, limit: int = 1800) -> list[str]:
     return chunks
 
 
+def local_translation_segments(text: str, limit: int = 700) -> list[str]:
+    sentences = re.split(r"(?<=[.!?])\s+", (text or "").strip())
+    segments = []
+    current = ""
+    for sentence in sentences:
+        if not sentence:
+            continue
+        if len(sentence) > limit:
+            if current:
+                segments.append(current)
+                current = ""
+            segments.extend(translation_chunks(sentence, limit))
+        elif len(current) + len(sentence) + 1 > limit:
+            if current:
+                segments.append(current)
+            current = sentence
+        else:
+            current = f"{current} {sentence}".strip()
+    if current:
+        segments.append(current)
+    return segments
+
+
 def parse_google_translation(payload) -> str:
     if not isinstance(payload, list) or not payload or not isinstance(payload[0], list):
         raise TranslationError("Бесплатный переводчик вернул неверную структуру ответа")
@@ -44,9 +70,67 @@ def parse_google_translation(payload) -> str:
     return translated.strip()
 
 
+class LocalEnglishRussianTranslator:
+    def __init__(self, model_dir: Path):
+        self.model_dir = Path(model_dir)
+        self._model = None
+        self._sentencepiece = None
+        self._lock = threading.Lock()
+
+    @property
+    def ready(self) -> bool:
+        required = (
+            "sentencepiece.model",
+            "model/model.bin",
+            "model/config.json",
+            "model/shared_vocabulary.json",
+        )
+        return all((self.model_dir / name).is_file() and (self.model_dir / name).stat().st_size > 0 for name in required)
+
+    def _load(self) -> None:
+        if self._model is not None:
+            return
+        if not self.ready:
+            raise TranslationError("Локальная модель перевода не установлена")
+        try:
+            import ctranslate2
+            import sentencepiece
+
+            self._sentencepiece = sentencepiece.SentencePieceProcessor(model_file=str(self.model_dir / "sentencepiece.model"))
+            self._model = ctranslate2.Translator(
+                str(self.model_dir / "model"),
+                device="cpu",
+                compute_type="int8",
+                inter_threads=1,
+                intra_threads=1,
+            )
+        except Exception as exc:
+            raise TranslationError(f"Локальная модель перевода не загрузилась: {exc}") from exc
+
+    def translate(self, text: str) -> str:
+        segments = local_translation_segments(text)
+        if not segments:
+            return ""
+        with self._lock:
+            self._load()
+            try:
+                tokenized = [self._sentencepiece.encode(segment, out_type=str) for segment in segments]
+                results = self._model.translate_batch(tokenized, beam_size=1, max_decoding_length=512)
+                translated = [self._sentencepiece.decode(result.hypotheses[0]) for result in results]
+            except Exception as exc:
+                raise TranslationError(f"Локальный перевод не выполнен: {exc}") from exc
+        if len(translated) != len(segments) or not all(item.strip() for item in translated):
+            raise TranslationError("Локальный переводчик вернул неполный перевод")
+        return " ".join(item.strip() for item in translated)
+
+
 class ArticleTranslator:
-    def __init__(self, db: Database):
+    def __init__(self, db: Database, local_translator=None):
         self.db = db
+        self.local = local_translator or LocalEnglishRussianTranslator(config.LOCAL_TRANSLATION_MODEL_DIR)
+        self._web_available = True
+        self._web_error = ""
+        self._run_lock = asyncio.Lock()
         self.client = httpx.AsyncClient(
             timeout=httpx.Timeout(45.0, connect=15.0),
             follow_redirects=True,
@@ -54,31 +138,57 @@ class ArticleTranslator:
             headers={"User-Agent": "Mozilla/5.0 WardMD/1.0"},
         )
 
+    @property
+    def local_ready(self) -> bool:
+        return bool(self.local and self.local.ready)
+
     async def close(self) -> None:
         await self.client.aclose()
 
-    async def translate_text(self, text: str) -> str:
+    async def _translate_web(self, chunk: str) -> str:
+        response = await self.client.get(
+            config.FREE_TRANSLATION_URL,
+            params={"client": "gtx", "sl": "auto", "tl": "ru", "dt": "t", "q": chunk},
+        )
+        response.raise_for_status()
+        return parse_google_translation(response.json())
+
+    async def _translate_local(self, chunk: str) -> str:
+        try:
+            return await asyncio.to_thread(self.local.translate, chunk)
+        except Exception as exc:
+            detail = f"; веб-перевод недоступен: {self._web_error}" if self._web_error else ""
+            raise TranslationError(f"Локальный бесплатный перевод не выполнен: {exc}{detail}") from exc
+
+    async def translate_text(self, text: str, language: str = "en") -> str:
         chunks = translation_chunks(text, config.FREE_TRANSLATION_CHUNK_CHARS)
         translated_chunks = []
+        english = (language or "en").lower().split("-")[0] == "en"
         for index, chunk in enumerate(chunks):
-            try:
-                response = await self.client.get(
-                    config.FREE_TRANSLATION_URL,
-                    params={"client": "gtx", "sl": "auto", "tl": "ru", "dt": "t", "q": chunk},
-                )
-                response.raise_for_status()
-                translated_chunks.append(parse_google_translation(response.json()))
-            except Exception as exc:
-                raise TranslationError(f"Бесплатный переводчик не ответил: {exc}") from exc
-            if index + 1 < len(chunks) and config.FREE_TRANSLATION_DELAY_SECONDS:
+            if self._web_available:
+                try:
+                    translated_chunks.append(await self._translate_web(chunk))
+                except Exception as exc:
+                    self._web_available = False
+                    self._web_error = str(exc)
+                    logger.warning("Free web translation unavailable; using the local English-Russian model: %s", exc)
+                    if not english:
+                        raise TranslationError(f"Бесплатный веб-перевод недоступен: {exc}; локальная модель поддерживает только английский") from exc
+                    translated_chunks.append(await self._translate_local(chunk))
+            else:
+                if not english:
+                    raise TranslationError(f"Бесплатный веб-перевод недоступен: {self._web_error}; локальная модель поддерживает только английский")
+                translated_chunks.append(await self._translate_local(chunk))
+            if index + 1 < len(chunks) and self._web_available and config.FREE_TRANSLATION_DELAY_SECONDS:
                 await asyncio.sleep(config.FREE_TRANSLATION_DELAY_SECONDS)
         return "\n".join(translated_chunks)
 
     async def translate_article(self, article: dict) -> dict[str, str]:
         content = (article.get("content_text") or article.get("summary") or "")[:config.TRANSLATION_CONTENT_CHARS]
-        title_ru = await self.translate_text(article.get("title", ""))
-        summary_ru = await self.translate_text(article.get("summary", ""))
-        content_text_ru = await self.translate_text(content)
+        language = article.get("language", "en")
+        title_ru = await self.translate_text(article.get("title", ""), language)
+        summary_ru = await self.translate_text(article.get("summary", ""), language)
+        content_text_ru = await self.translate_text(content, language)
         if not title_ru or not content_text_ru:
             raise TranslationError("Бесплатный переводчик вернул неполный перевод")
         return {
@@ -103,7 +213,10 @@ class ArticleTranslator:
             return False
 
     async def translate_pending(self) -> int:
-        articles = await asyncio.to_thread(self.db.pending_translations, config.TRANSLATION_BATCH_SIZE)
-        semaphore = asyncio.Semaphore(config.TRANSLATION_CONCURRENCY)
-        results = await asyncio.gather(*(self._translate_and_save(article, semaphore) for article in articles))
-        return sum(results)
+        async with self._run_lock:
+            self._web_available = True
+            self._web_error = ""
+            articles = await asyncio.to_thread(self.db.pending_translations, config.TRANSLATION_BATCH_SIZE)
+            semaphore = asyncio.Semaphore(config.TRANSLATION_CONCURRENCY)
+            results = await asyncio.gather(*(self._translate_and_save(article, semaphore) for article in articles))
+            return sum(results)

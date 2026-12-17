@@ -11,7 +11,7 @@ ENV_FILE="$DEST/.env"
 MONITOR_BEFORE="$(systemctl show monitor -p ActiveState -p SubState -p ActiveEnterTimestamp --no-pager 2>/dev/null || true)"
 
 [[ "$SRC" != "$DEST" ]]
-for required in app/main.py index.html static/app.js static/styles.css run.py requirements.txt deploy/wardmd.service deploy/wardmd.caddy; do
+for required in app/main.py index.html static/app.js static/styles.css run.py requirements.txt deploy/wardmd.service deploy/wardmd.caddy deploy/install_translation_model.py; do
   [[ -f "$SRC/$required" ]]
 done
 
@@ -63,6 +63,7 @@ TRANSLATION_CONTENT_CHARS=6000
 FREE_TRANSLATION_URL=https://translate.google.com/translate_a/single
 FREE_TRANSLATION_CHUNK_CHARS=1800
 FREE_TRANSLATION_DELAY_SECONDS=0.15
+LOCAL_TRANSLATION_MODEL_DIR=data/translation-model
 DIGEST_ARTICLE_COUNT=12
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
@@ -90,6 +91,7 @@ updates = {
     "FREE_TRANSLATION_URL": "https://translate.google.com/translate_a/single",
     "FREE_TRANSLATION_CHUNK_CHARS": "1800",
     "FREE_TRANSLATION_DELAY_SECONDS": "0.15",
+    "LOCAL_TRANSLATION_MODEL_DIR": "data/translation-model",
     "DIGEST_ARTICLE_COUNT": "12",
 }
 for key in ("WARDMD_APP_PASSWORD", "TELEGRAM_BOT_TOKEN", "MOONSHOT_API_KEY", "PARSER_PROXY_URLS", "PARSER_DPI_PROXY_URL"):
@@ -102,6 +104,18 @@ for key, value in updates.items():
     else:
         lines.append(prefix + value)
 path.write_text("\n".join(lines) + "\n")
+PY
+
+"$DEST/.venv/bin/python" "$SRC/deploy/install_translation_model.py" "$DEST/data/translation-model"
+PYTHONPATH="$SRC" "$DEST/.venv/bin/python" - "$DEST/data/translation-model" <<'PY'
+import sys
+from pathlib import Path
+from app.translator import LocalEnglishRussianTranslator
+translator = LocalEnglishRussianTranslator(Path(sys.argv[1]))
+translated = translator.translate("Smart buildings and connected homes")
+if not translated or translated == "Smart buildings and connected homes":
+    raise RuntimeError("Local translation model self-check failed")
+print("WARDMD_TRANSLATION_MODEL_OK")
 PY
 
 for path in app static deploy tests; do
