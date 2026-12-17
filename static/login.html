@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#050810">
+  <title>Вход — WardMD</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/fonts/fonts.css">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body class="login-body">
+  <main class="login-card">
+    <div class="brand"><span class="brand-mark">W</span><span><strong>WardMD</strong><small>PROPTECH RADAR</small></span></div>
+    <span class="eyebrow">ЗАЩИЩЁННЫЙ ДОСТУП</span>
+    <h1>Рабочая лента<br>PropTech и ЖКХ</h1>
+    <p>Введите пароль, чтобы открыть базу материалов и ИИ-дайджесты.</p>
+    <form method="post" action="/login" class="login-form">
+      <label for="password">Пароль</label>
+      <input id="password" name="password" type="password" required autofocus autocomplete="current-password" placeholder="Введите пароль">
+      <p class="login-error" id="login-error" role="alert">{{ERROR}}</p>
+      <button class="button button-primary wide" type="submit">Войти в WardMD</button>
+    </form>
+    <small>Доступ сохраняется на 30 дней на этом устройстве.</small>
+  </main>
+</body>
+</html>

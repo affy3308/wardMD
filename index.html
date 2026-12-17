@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#050810">
+  <meta name="description" content="WardMD — лента PropTech, умных зданий, СКУД, домофонии и ЖКХ с ИИ-дайджестом.">
+  <title>WardMD — PropTech радар</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/fonts/fonts.css">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="WardMD — на главную">
+      <span class="brand-mark">W</span>
+      <span><strong>WardMD</strong><small>PROPTECH RADAR</small></span>
+    </a>
+    <div class="topbar-status">
+      <span class="live-badge"><i></i><span id="live-label">СИНХРОНИЗАЦИЯ</span></span>
+      <span class="stat"><b id="total-count">—</b><small>материалов</small></span>
+      <span class="stat optional"><b id="today-count">—</b><small>сегодня</small></span>
+      <button class="button button-primary" id="refresh-button" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
+        <span>Обновить</span>
+      </button>
+      <form method="post" action="/logout"><button class="icon-button" type="submit" title="Выйти" aria-label="Выйти"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H5v14h5M14 8l4 4-4 4M8 12h10"/></svg></button></form>
+    </div>
+  </header>
+
+  <div class="update-line" id="update-line" role="status" aria-live="polite">Подключаемся к базе…</div>
+
+  <main class="workspace">
+    <aside class="filters collapsed" aria-label="Фильтры ленты">
+      <div class="section-heading"><span>01 / ФИЛЬТРЫ</span><div><button class="text-button" id="reset-filters" type="button">Сбросить</button><button class="text-button" id="filter-toggle" type="button" aria-expanded="false" aria-controls="filter-body">Показать</button></div></div>
+      <div id="filter-body">
+      <label class="search-field">
+        <span class="sr-only">Поиск по материалам</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16 16 5 5"/></svg>
+        <input id="search-input" type="search" placeholder="Устройство, протокол, компания…" autocomplete="off">
+      </label>
+      <div class="filter-group">
+        <span class="filter-label">Период</span>
+        <div class="segmented vertical" id="period-filter">
+          <button type="button" data-period="year" class="active">Весь 2026 год</button>
+          <button type="button" data-period="month">Конкретный месяц</button>
+          <button type="button" data-period="week">Последние 7 дней</button>
+          <button type="button" data-period="today">Сегодня</button>
+        </div>
+        <input class="month-input" id="month-input" type="month" min="2026-01" hidden aria-label="Месяц публикации">
+      </div>
+      <div class="filter-group">
+        <span class="filter-label">Тип контента</span>
+        <div class="segmented vertical" id="type-filter">
+          <button type="button" data-type="all" class="active">Все материалы</button>
+          <button type="button" data-type="industry">Индустрия и железо</button>
+          <button type="button" data-type="ux">Опыт людей и UX</button>
+        </div>
+      </div>
+      <div class="filter-group">
+        <span class="filter-label">Категории</span>
+        <div class="tag-filter" id="tag-filter">
+          <button type="button" data-tag="" class="active">Все категории</button>
+          <button type="button" data-tag="железо_и_датчики">#железо_и_датчики</button>
+          <button type="button" data-tag="протоколы_и_DIY">#протоколы_и_DIY</button>
+          <button type="button" data-tag="домофония_и_СКУД">#домофония_и_СКУД</button>
+          <button type="button" data-tag="приложения_ЖКХ">#приложения_ЖКХ</button>
+          <button type="button" data-tag="бизнес_и_рынок">#бизнес_и_рынок</button>
+        </div>
+      </div>
+      <label class="check-row"><input id="favorites-only" type="checkbox"><span>Только избранное</span></label>
+      </div>
+    </aside>
+
+    <section class="feed" aria-label="Лента публикаций">
+      <div class="feed-heading">
+        <div><span class="eyebrow">02 / ЕДИНАЯ ЛЕНТА</span><h1>Рынок без информационного шума</h1></div>
+        <span class="feed-count" id="feed-count">Загрузка…</span>
+      </div>
+      <div class="active-filter" id="active-filter" hidden></div>
+      <div class="articles" id="articles" aria-live="polite"></div>
+      <div class="empty-state" id="empty-state" hidden>
+        <span>НЕТ СОВПАДЕНИЙ</span>
+        <h2>По этим фильтрам материалов нет</h2>
+        <p>Сбросьте часть фильтров или запустите обновление базы.</p>
+        <button class="button" type="button" id="empty-reset">Сбросить фильтры</button>
+      </div>
+      <nav class="pagination" aria-label="Страницы ленты">
+        <button class="button" id="prev-page" type="button">← Назад</button>
+        <span id="page-label">Страница 1</span>
+        <button class="button" id="next-page" type="button">Дальше →</button>
+      </nav>
+    </section>
+
+    <aside class="insights" aria-label="Дайджест и источники">
+      <section class="digest-panel">
+        <span class="eyebrow">03 / ИИ-ДАЙДЖЕСТ</span>
+        <h2>Из прочитанного —<br>в рабочую выжимку</h2>
+        <p>Открывайте оригиналы или отмечайте материалы вручную. Kimi выделит игроков, тренды, боли и главный вывод.</p>
+        <div class="read-meter"><strong id="read-count">0</strong><span>прочитано<br>в этом браузере</span></div>
+        <button class="button button-primary wide" id="summarize-button" type="button" disabled>Сформировать саммари</button>
+        <p class="config-warning" id="ai-warning" hidden>Для саммари нужен ключ Kimi API в серверных настройках.</p>
+        <div class="telegram-status" id="telegram-status">
+          <span class="status-dot"></span>
+          <div><strong>Telegram</strong><small id="telegram-label">Проверяем подключение…</small></div>
+          <a id="bot-link" href="https://t.me/WrdMD_bot" target="_blank" rel="noopener" aria-label="Открыть WardMD бота">↗</a>
+        </div>
+      </section>
+      <section class="sources-panel">
+        <div class="section-heading"><span>ИСТОЧНИКИ</span><span id="source-total">—</span></div>
+        <div id="source-list" class="source-list"></div>
+      </section>
+      <section class="legend-panel">
+        <span class="eyebrow">ОБОЗНАЧЕНИЯ</span>
+        <p><i class="legend industry"></i>Индустрия / железо</p>
+        <p><i class="legend ux"></i>Опыт людей / UX</p>
+        <p>Закладки и прочитанное хранятся в этом браузере.</p>
+      </section>
+    </aside>
+  </main>
+
+  <div class="mobile-digest" id="mobile-digest" hidden>
+    <span><b id="mobile-read-count">0</b> прочитано</span>
+    <button class="button button-primary" id="mobile-summarize" type="button">Саммари</button>
+  </div>
+
+  <dialog class="summary-dialog" id="summary-dialog" aria-labelledby="summary-title">
+    <div class="dialog-header">
+      <div><span class="eyebrow">KIMI / WARDMD</span><h2 id="summary-title">Дайджест прочитанного</h2></div>
+      <button class="icon-button" id="close-summary" type="button" aria-label="Закрыть">×</button>
+    </div>
+    <div class="summary-loading" id="summary-loading" hidden><i></i><p>Анализируем материалы и формируем выводы…</p></div>
+    <pre class="markdown-output" id="markdown-output" tabindex="0"></pre>
+    <div class="dialog-actions">
+      <span id="summary-status" role="status"></span>
+      <button class="button" id="send-summary" type="button">Отправить в Telegram</button>
+      <button class="button button-primary" id="copy-summary" type="button">Скопировать Markdown</button>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
