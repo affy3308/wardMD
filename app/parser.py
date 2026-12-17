@@ -133,8 +133,6 @@ def make_article(
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return None
     result = classify(title, summary, content)
-    if not result["relevant"]:
-        return None
     source_info = source_info or {}
     country = source_info.get("country", "RU")
     language = source_info.get("language", "ru")
@@ -248,7 +246,7 @@ class NewsParser:
 
     async def _collect_source(self, source_info: dict, backfill: bool) -> list[dict | None]:
         collected: list[dict | None] = []
-        max_pages = config.BACKFILL_MAX_PAGES if backfill and source_info["kind"] != "rss" else 1
+        max_pages = config.BACKFILL_MAX_PAGES if backfill and source_info["kind"] not in {"rss", "telegram"} else 1
         for page in range(1, max_pages + 1):
             response = await self.get(self._page_url(source_info, page))
             items: list[dict | None] = []
@@ -256,6 +254,9 @@ class NewsParser:
             feed_found = False
             if source_info["kind"] == "tilda_feed":
                 items, old_found = self._tilda_feed_items(response.json(), source_info)
+                feed_found = True
+            elif source_info["kind"] == "telegram":
+                items, old_found = self._telegram_items(response.text, source_info)
                 feed_found = True
             elif source_info["kind"] in {"rss", "auto"}:
                 parsed = feedparser.parse(response.content)
@@ -311,6 +312,32 @@ class NewsParser:
             items.append(make_article(
                 post.get("url") or post.get("directlink") or "", post.get("title", ""), source_info["name"],
                 published, summary, content, source_info=source_info,
+            ))
+        return items, old_found
+
+    def _telegram_items(self, text: str, source_info: dict) -> tuple[list[dict | None], bool]:
+        soup = BeautifulSoup(text, "html.parser")
+        items: list[dict | None] = []
+        old_found = False
+        for post in soup.select(".tgme_widget_message[data-post]"):
+            text_node = post.select_one(".tgme_widget_message_text")
+            time_node = post.select_one(".tgme_widget_message_date time[datetime], time[datetime]")
+            if not text_node or not time_node:
+                continue
+            published = parse_date(time_node.get("datetime"))
+            if published and not allowed_date(published):
+                old_found = True
+                continue
+            lines = [line.strip() for line in text_node.get_text("\n", strip=True).splitlines() if line.strip()]
+            content = clean_html(str(text_node))
+            if not lines or not content:
+                continue
+            title = lines[0][:180]
+            post_path = post.get("data-post", "").strip().lstrip("/")
+            url = f"https://t.me/{post_path}" if post_path else ""
+            items.append(make_article(
+                url, title, source_info["name"], published, content[:700], content,
+                source_info=source_info,
             ))
         return items, old_found
 

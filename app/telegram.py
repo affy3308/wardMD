@@ -1,5 +1,7 @@
 import asyncio
+import json
 import logging
+import re
 
 import httpx
 
@@ -7,6 +9,22 @@ from app import config
 from app.db import Database
 
 logger = logging.getLogger("wardmd.telegram")
+
+PERIOD_LABELS = {"day": "24 часа", "week": "7 дней", "month": "30 дней", "all": "весь архив"}
+SCOPE_LABELS = {"all": "все страны", "russia": "Россия", "international": "другие страны"}
+TYPE_LABELS = {"all": "все типы", "industry": "индустрия и железо", "ux": "опыт и UX"}
+TAG_LABELS = {
+    "proptech_и_девелопмент": "PropTech и девелопмент",
+    "умные_здания_и_BMS": "Умные здания и BMS",
+    "эксплуатация_и_УК": "Эксплуатация и УК",
+    "железо_и_датчики": "Железо и датчики",
+    "протоколы_и_DIY": "Протоколы и DIY",
+    "домофония_и_СКУД": "Домофония и СКУД",
+    "приложения_ЖКХ": "Приложения ЖКХ",
+    "бизнес_и_рынок": "Бизнес и рынок",
+    "разное": "Разное",
+}
+DEFAULT_PREFERENCES = {"period": "week", "tags": [], "scope": "all", "content_type": "all", "auto": True}
 
 
 class TelegramError(RuntimeError):
@@ -29,9 +47,68 @@ def split_message(text: str, limit: int = 3900) -> list[str]:
     return chunks
 
 
+def normalize_preferences(value: dict | None = None) -> dict:
+    value = value or {}
+    period = value.get("period") if value.get("period") in PERIOD_LABELS else DEFAULT_PREFERENCES["period"]
+    scope = value.get("scope") if value.get("scope") in SCOPE_LABELS else DEFAULT_PREFERENCES["scope"]
+    content_type = value.get("content_type") if value.get("content_type") in TYPE_LABELS else "all"
+    tags = [tag for tag in dict.fromkeys(value.get("tags") or []) if tag in TAG_LABELS]
+    return {
+        "period": period,
+        "tags": tags,
+        "scope": scope,
+        "content_type": content_type,
+        "auto": bool(value.get("auto", True)),
+    }
+
+
+def settings_text(preferences: dict) -> str:
+    topics = ", ".join(TAG_LABELS[tag] for tag in preferences["tags"]) if preferences["tags"] else "все темы"
+    automatic = "включена" if preferences["auto"] else "выключена"
+    return (
+        "Настройки WardMD\n\n"
+        f"Период: {PERIOD_LABELS[preferences['period']]}\n"
+        f"Темы: {topics}\n"
+        f"География: {SCOPE_LABELS[preferences['scope']]}\n"
+        f"Тип: {TYPE_LABELS[preferences['content_type']]}\n"
+        f"Автоматическая рассылка после обновления источников: {automatic}.\n\n"
+        "Выберите настройку или сформируйте дайджест. После него можно написать, например, «ссылки 1 3 5»."
+    )
+
+
+def _button(text: str, data: str) -> dict:
+    return {"text": text, "callback_data": data}
+
+
+def settings_keyboard(preferences: dict, menu: str = "root") -> dict:
+    if menu == "period":
+        rows = [[_button(label, f"period:{key}")] for key, label in PERIOD_LABELS.items()]
+    elif menu == "scope":
+        rows = [[_button(label, f"scope:{key}")] for key, label in SCOPE_LABELS.items()]
+    elif menu == "type":
+        rows = [[_button(label, f"type:{key}")] for key, label in TYPE_LABELS.items()]
+    elif menu == "tags":
+        rows = []
+        for key, label in TAG_LABELS.items():
+            selected = "✓ " if key in preferences["tags"] else ""
+            rows.append([_button(selected + label, f"tag:{key}")])
+        rows.append([_button("Все темы", "tags:clear")])
+    else:
+        automatic = "Выключить авторассылку" if preferences["auto"] else "Включить авторассылку"
+        return {"inline_keyboard": [
+            [_button("Период", "menu:period"), _button("Темы", "menu:tags")],
+            [_button("География", "menu:scope"), _button("Тип материалов", "menu:type")],
+            [_button(automatic, "auto:toggle")],
+            [_button("Сформировать дайджест", "digest:now")],
+        ]}
+    rows.append([_button("Назад к настройкам", "menu:root")])
+    return {"inline_keyboard": rows}
+
+
 class TelegramSender:
-    def __init__(self, db: Database):
+    def __init__(self, db: Database, digest_handler=None):
         self.db = db
+        self.digest_handler = digest_handler
         self._update_offset = int(self.db.get_setting("telegram_update_offset", "0") or 0)
         self._updates_lock = asyncio.Lock()
 
@@ -40,40 +117,249 @@ class TelegramSender:
             raise TelegramError("Токен Telegram-бота не настроен")
         return await client.post(f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/{method}", **kwargs)
 
+    @staticmethod
+    def _data(response: httpx.Response) -> dict:
+        result = response.json()
+        if not result.get("ok"):
+            raise TelegramError(result.get("description", "Telegram API вернул ошибку"))
+        return result
+
+    def register_chat(self, chat_id: str) -> None:
+        self.db.set_setting("telegram_chat_id", chat_id)
+        try:
+            saved = json.loads(self.db.get_setting("telegram_chat_ids", "[]"))
+        except json.JSONDecodeError:
+            saved = []
+        chat_ids = [str(item) for item in saved] if isinstance(saved, list) else []
+        if chat_id not in chat_ids:
+            chat_ids.append(chat_id)
+        self.db.set_setting("telegram_chat_ids", json.dumps(chat_ids))
+
+    def chat_ids(self) -> list[str]:
+        try:
+            saved = json.loads(self.db.get_setting("telegram_chat_ids", "[]"))
+        except json.JSONDecodeError:
+            saved = []
+        result = [str(item) for item in saved] if isinstance(saved, list) else []
+        legacy = self.db.get_setting("telegram_chat_id")
+        if legacy:
+            result.append(legacy)
+        if config.TELEGRAM_CHAT_ID:
+            result.append(config.TELEGRAM_CHAT_ID)
+        return list(dict.fromkeys(result))
+
+    def preferences(self, chat_id: str) -> dict:
+        try:
+            value = json.loads(self.db.get_setting(f"telegram_prefs:{chat_id}", "{}"))
+        except json.JSONDecodeError:
+            value = {}
+        return normalize_preferences(value if isinstance(value, dict) else {})
+
+    def save_preferences(self, chat_id: str, preferences: dict) -> None:
+        self.db.set_setting(f"telegram_prefs:{chat_id}", json.dumps(normalize_preferences(preferences), ensure_ascii=False))
+
+    async def _show_settings(self, client: httpx.AsyncClient, chat_id: str, preferences: dict, menu: str = "root", message_id: int | None = None) -> None:
+        payload = {
+            "chat_id": chat_id,
+            "text": settings_text(preferences),
+            "reply_markup": settings_keyboard(preferences, menu),
+            "disable_web_page_preview": True,
+        }
+        if message_id:
+            payload["message_id"] = message_id
+            response = await self._api(client, "editMessageText", json=payload)
+        else:
+            response = await self._api(client, "sendMessage", json=payload)
+        self._data(response)
+
     async def poll_once(self, timeout: int = 0) -> None:
         async with self._updates_lock:
-            payload = {"timeout": timeout, "allowed_updates": ["message"]}
+            payload = {"timeout": timeout, "allowed_updates": ["message", "callback_query"]}
             if self._update_offset:
                 payload["offset"] = self._update_offset
             async with httpx.AsyncClient(timeout=timeout + 15) as client:
                 response = await self._api(client, "getUpdates", json=payload)
-                data = response.json()
-                if not data.get("ok"):
-                    raise TelegramError(data.get("description", "Telegram API вернул ошибку"))
+                data = self._data(response)
                 for update in data.get("result", []):
                     update_id = int(update.get("update_id", 0))
-                    message = update.get("message") or {}
-                    chat = message.get("chat") or {}
-                    text = str(message.get("text") or "").strip()
-                    command = text.split(maxsplit=1)[0].split("@", 1)[0] if text else ""
-                    if chat.get("type") == "private" and chat.get("id") is not None and command == "/start":
-                        chat_id = str(chat["id"])
-                        self.db.set_setting("telegram_chat_id", chat_id)
-                        response = await self._api(
-                            client,
-                            "sendMessage",
-                            json={
-                                "chat_id": chat_id,
-                                "text": "WardMD подключён. Сюда будут приходить дайджесты PropTech, умных зданий, СКУД и домофонии.",
-                                "disable_web_page_preview": True,
-                            },
-                        )
-                        result = response.json()
-                        if not result.get("ok"):
-                            raise TelegramError(result.get("description", "Не удалось отправить подтверждение"))
+                    try:
+                        if update.get("callback_query"):
+                            await self._handle_callback(client, update["callback_query"])
+                        elif update.get("message"):
+                            await self._handle_message(client, update["message"])
+                    except Exception as exc:
+                        logger.warning("Telegram update %s failed: %s", update_id, exc)
                     if update_id >= self._update_offset:
                         self._update_offset = update_id + 1
                         self.db.set_setting("telegram_update_offset", str(self._update_offset))
+
+    async def _handle_message(self, client: httpx.AsyncClient, message: dict) -> None:
+        chat = message.get("chat") or {}
+        if chat.get("type") != "private" or chat.get("id") is None:
+            return
+        chat_id = str(chat["id"])
+        self.register_chat(chat_id)
+        text = str(message.get("text") or "").strip()
+        command = text.split(maxsplit=1)[0].split("@", 1)[0].lower() if text else ""
+        if command in {"/start", "/settings"}:
+            await self._show_settings(client, chat_id, self.preferences(chat_id))
+        elif command == "/digest":
+            await self.send_personal_digest(chat_id)
+        elif command == "/help":
+            await self._send_text(client, chat_id, "Команды: /settings — фильтры, /digest — дайджест. Для ссылок напишите «ссылки 1 3 5» по номерам из последнего дайджеста.")
+        elif text:
+            if not await self._send_requested_links(client, chat_id, text):
+                await self._show_settings(client, chat_id, self.preferences(chat_id))
+
+    async def _handle_callback(self, client: httpx.AsyncClient, callback: dict) -> None:
+        message = callback.get("message") or {}
+        chat = message.get("chat") or {}
+        if chat.get("type") != "private" or chat.get("id") is None:
+            return
+        if callback.get("id"):
+            await self._api(client, "answerCallbackQuery", json={"callback_query_id": callback["id"]})
+        chat_id = str(chat["id"])
+        self.register_chat(chat_id)
+        preferences = self.preferences(chat_id)
+        data = str(callback.get("data") or "")
+        message_id = message.get("message_id")
+        if data == "digest:now":
+            await self.send_personal_digest(chat_id)
+            return
+        if data == "auto:toggle":
+            preferences["auto"] = not preferences["auto"]
+            self.save_preferences(chat_id, preferences)
+            await self._show_settings(client, chat_id, preferences, message_id=message_id)
+            return
+        if data.startswith("menu:"):
+            await self._show_settings(client, chat_id, preferences, data.split(":", 1)[1], message_id)
+            return
+        if data == "tags:clear":
+            preferences["tags"] = []
+        elif data.startswith("tag:"):
+            tag = data.split(":", 1)[1]
+            if tag not in TAG_LABELS:
+                return
+            if tag in preferences["tags"]:
+                preferences["tags"].remove(tag)
+            else:
+                preferences["tags"].append(tag)
+        elif data.startswith("period:"):
+            value = data.split(":", 1)[1]
+            if value in PERIOD_LABELS:
+                preferences["period"] = value
+        elif data.startswith("scope:"):
+            value = data.split(":", 1)[1]
+            if value in SCOPE_LABELS:
+                preferences["scope"] = value
+        elif data.startswith("type:"):
+            value = data.split(":", 1)[1]
+            if value in TYPE_LABELS:
+                preferences["content_type"] = value
+        else:
+            return
+        self.save_preferences(chat_id, preferences)
+        menu = "tags" if data.startswith(("tag:", "tags:")) else "root"
+        await self._show_settings(client, chat_id, preferences, menu, message_id)
+
+    async def _send_text(self, client: httpx.AsyncClient, chat_id: str, text: str) -> None:
+        response = await self._api(client, "sendMessage", json={
+            "chat_id": chat_id, "text": text, "disable_web_page_preview": True,
+        })
+        self._data(response)
+
+    async def _send_markdown(self, client: httpx.AsyncClient, chat_id: str, markdown: str, personalized: bool = False) -> int:
+        chunks = split_message(markdown)
+        sent = 0
+        for index, chunk in enumerate(chunks, 1):
+            heading = "WardMD · дайджест по вашим фильтрам" if personalized else "WardMD · дайджест"
+            prefix = f"{heading} ({index}/{len(chunks)})\n\n" if len(chunks) > 1 else f"{heading}\n\n"
+            await self._send_text(client, chat_id, prefix + chunk)
+            sent += 1
+        return sent
+
+    async def send_personal_digest(self, chat_id: str, automatic: bool = False) -> int:
+        if not self.digest_handler:
+            raise TelegramError("Формирование дайджеста ещё не подключено")
+        preferences = self.preferences(chat_id)
+        try:
+            digest = await self.digest_handler(send_telegram=False, preferences=preferences, store=False)
+        except Exception as exc:
+            logger.warning("Personal digest for chat %s failed: %s", chat_id, exc)
+            if not automatic:
+                async with httpx.AsyncClient(timeout=35) as client:
+                    await self._send_text(client, chat_id, f"Не удалось сформировать дайджест: {exc}")
+                return 0
+            raise TelegramError(str(exc)) from exc
+        article_ids = [int(item) for item in digest.get("article_ids", [])]
+        if not article_ids:
+            if not automatic:
+                async with httpx.AsyncClient(timeout=35) as client:
+                    await self._send_text(client, chat_id, "По выбранным фильтрам материалов нет. Измените период, темы или географию в /settings.")
+            return 0
+        fingerprint = json.dumps(article_ids)
+        fingerprint_key = f"telegram_last_auto:{chat_id}"
+        if automatic and self.db.get_setting(fingerprint_key) == fingerprint:
+            return 0
+        articles = {article["id"]: article for article in self.db.get_articles(article_ids)}
+        ordered = [articles[item] for item in article_ids if item in articles]
+        materials = "\n".join(
+            f"{index}. {article.get('title_ru') or article['title']}" for index, article in enumerate(ordered, 1)
+        )
+        text = digest["markdown"] + "\n\n## Материалы\n" + materials + "\n\nНапишите «ссылки 1 3 5», чтобы получить нужные оригиналы."
+        self.db.set_setting(f"telegram_digest_articles:{chat_id}", json.dumps([article["id"] for article in ordered]))
+        async with httpx.AsyncClient(timeout=35) as client:
+            sent = await self._send_markdown(client, chat_id, text, personalized=True)
+        if automatic:
+            self.db.set_setting(fingerprint_key, fingerprint)
+        return sent
+
+    async def _send_requested_links(self, client: httpx.AsyncClient, chat_id: str, text: str) -> bool:
+        lowered = text.lower()
+        numeric_only = re.fullmatch(r"[\d\s,;.–—-]+", text) is not None
+        if not numeric_only and not re.search(r"ссыл|стать|материал|номер", lowered):
+            return False
+        numbers = [int(value) for value in re.findall(r"\d+", text)]
+        if not numbers:
+            return False
+        try:
+            article_ids = json.loads(self.db.get_setting(f"telegram_digest_articles:{chat_id}", "[]"))
+        except json.JSONDecodeError:
+            article_ids = []
+        if not article_ids:
+            await self._send_text(client, chat_id, "Сначала сформируйте дайджест командой /digest — затем запросите ссылки по номерам.")
+            return True
+        unique_numbers = list(dict.fromkeys(numbers))[:20]
+        selected_ids = [article_ids[number - 1] for number in unique_numbers if 0 < number <= len(article_ids)]
+        if not selected_ids:
+            await self._send_text(client, chat_id, f"В последнем дайджесте {len(article_ids)} материалов. Укажите номера от 1 до {len(article_ids)}.")
+            return True
+        articles = {article["id"]: article for article in self.db.get_articles(selected_ids)}
+        lines = []
+        for number in unique_numbers:
+            if not 0 < number <= len(article_ids):
+                continue
+            article = articles.get(article_ids[number - 1])
+            if article:
+                lines.append(f"{number}. {article.get('title_ru') or article['title']}\n{article['url']}")
+        await self._send_text(client, chat_id, "\n\n".join(lines))
+        return True
+
+    async def send_automatic_digests(self) -> dict:
+        result = {"chats": 0, "messages": 0, "errors": 0}
+        for chat_id in self.chat_ids():
+            preferences = self.preferences(chat_id)
+            if not preferences["auto"]:
+                continue
+            try:
+                sent = await self.send_personal_digest(chat_id, automatic=True)
+                result["messages"] += sent
+                if sent:
+                    result["chats"] += 1
+            except Exception as exc:
+                result["errors"] += 1
+                logger.warning("Automatic digest for chat %s failed: %s", chat_id, exc)
+        return result
 
     async def poll_updates(self) -> None:
         while True:
@@ -89,37 +375,21 @@ class TelegramSender:
                 await asyncio.sleep(5)
 
     async def discover_chat(self) -> str:
-        if config.TELEGRAM_CHAT_ID:
-            return config.TELEGRAM_CHAT_ID
-        saved = self.db.get_setting("telegram_chat_id")
+        saved = self.chat_ids()
         if saved:
-            return saved
+            return saved[0]
         await self.poll_once(timeout=0)
-        saved = self.db.get_setting("telegram_chat_id")
+        saved = self.chat_ids()
         if saved:
-            return saved
+            return saved[0]
         raise TelegramError("Откройте @WrdMD_bot и нажмите Start, затем повторите отправку")
 
     async def status(self) -> dict:
         if not config.TELEGRAM_BOT_TOKEN:
             return {"configured": False, "chat_ready": False, "bot_url": config.TELEGRAM_BOT_URL}
-        chat_id = config.TELEGRAM_CHAT_ID or self.db.get_setting("telegram_chat_id")
-        return {"configured": True, "chat_ready": bool(chat_id), "bot_url": config.TELEGRAM_BOT_URL}
+        return {"configured": True, "chat_ready": bool(self.chat_ids()), "bot_url": config.TELEGRAM_BOT_URL}
 
     async def send_digest(self, markdown: str) -> int:
         chat_id = await self.discover_chat()
-        chunks = split_message(markdown)
-        sent = 0
         async with httpx.AsyncClient(timeout=35) as client:
-            for index, chunk in enumerate(chunks, 1):
-                prefix = f"WardMD · дайджест ({index}/{len(chunks)})\n\n" if len(chunks) > 1 else "WardMD · дайджест\n\n"
-                response = await self._api(
-                    client,
-                    "sendMessage",
-                    json={"chat_id": chat_id, "text": prefix + chunk, "disable_web_page_preview": True},
-                )
-                data = response.json()
-                if not data.get("ok"):
-                    raise TelegramError(data.get("description", f"Telegram вернул HTTP {response.status_code}"))
-                sent += 1
-        return sent
+            return await self._send_markdown(client, chat_id, markdown)
