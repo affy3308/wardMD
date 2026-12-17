@@ -99,6 +99,23 @@ class HabrSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(params["q"], "Домиленд")
         self.assertEqual(params["order_by"], "date")
 
+    async def test_empty_telegram_source_is_reported(self):
+        parser = NewsParser.__new__(NewsParser)
+        source = {"name": "Девелопер — Telegram", "url": "https://t.me/s/developer", "country": "RU", "language": "ru", "scope": "russia", "kind": "telegram"}
+        async def empty_source(source_info, backfill):
+            parser.last_telegram_response = {"status": 200, "post_nodes": 0, "text_nodes": 0}
+            return []
+
+        with (
+            patch("app.parser.SOURCES", [source]),
+            patch("app.parser.SEARCH_QUERIES", []),
+            patch.object(parser, "_collect_source", new=empty_source),
+        ):
+            self.assertEqual(await parser.collect(), [])
+        self.assertEqual(parser.source_issues[0]["source"], source["name"])
+        self.assertEqual(parser.source_issues[0]["type"], "empty_telegram")
+        self.assertEqual(parser.source_issues[0]["detail"]["status"], 200)
+
 
 class ProxyFallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_direct_failure_retries_through_proxy(self):
