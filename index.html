@@ -70,6 +70,7 @@
           <button type="button" data-tag="домофония_и_СКУД">#домофония_и_СКУД</button>
           <button type="button" data-tag="приложения_ЖКХ">#приложения_ЖКХ</button>
           <button type="button" data-tag="бизнес_и_рынок">#бизнес_и_рынок</button>
+          <button type="button" data-tag="разное">#разное</button>
         </div>
       </div>
       <label class="check-row"><input id="favorites-only" type="checkbox"><span>Только избранное</span></label>
@@ -78,11 +79,12 @@
 
     <section class="feed" aria-label="Лента публикаций">
       <div class="scope-tabs" id="scope-tabs" role="tablist" aria-label="География публикаций">
-        <button type="button" role="tab" data-scope="russia" class="active" aria-selected="true">Россия <span id="russia-count">—</span></button>
+        <button type="button" role="tab" data-scope="all" class="active" aria-selected="true">Все материалы <span id="all-count">—</span></button>
+        <button type="button" role="tab" data-scope="russia" aria-selected="false">Россия <span id="russia-count">—</span></button>
         <button type="button" role="tab" data-scope="international" aria-selected="false">Другие страны <span id="international-count">—</span></button>
       </div>
       <div class="feed-heading">
-        <div><span class="eyebrow" id="feed-eyebrow">02 / РОССИЯ</span><h1 id="feed-title">Рынок без информационного шума</h1></div>
+        <div><span class="eyebrow" id="feed-eyebrow">02 / ВСЯ ЛЕНТА</span><h1 id="feed-title">Все публикации — выбор за вами</h1></div>
         <span class="feed-count" id="feed-count">Загрузка…</span>
       </div>
       <div class="active-filter" id="active-filter" hidden></div>
@@ -107,7 +109,7 @@
         <p>Дайджест формируется автоматически после сбора новых материалов. Мировой опыт всегда показан отдельным блоком.</p>
         <div class="read-meter"><strong id="read-count">0</strong><span>прочитано в браузере<br>на дайджест не влияет</span></div>
         <button class="button button-primary wide" id="summarize-button" type="button" disabled>Открыть дайджест</button>
-        <p class="config-warning" id="ai-warning" hidden>Иностранные материалы переводятся бесплатно без ключа. Для автоматического дайджеста нужен рабочий Kimi API.</p>
+        <p class="config-warning" id="ai-warning" hidden>Kimi API не подключён: используется бесплатная краткая подборка из заголовков и анонсов. Перевод иностранных материалов также бесплатный.</p>
         <div class="telegram-status" id="telegram-status">
           <span class="status-dot"></span>
           <div><strong>Telegram</strong><small id="telegram-label">Проверяем подключение…</small></div>
@@ -117,6 +119,7 @@
       <section class="sources-panel">
         <div class="section-heading"><span>ИСТОЧНИКИ</span><span id="source-total">—</span></div>
         <div id="source-list" class="source-list"></div>
+        <button class="button wide sources-open" id="open-sources" type="button">Все источники</button>
       </section>
       <section class="legend-panel">
         <span class="eyebrow">ОБОЗНАЧЕНИЯ</span>
@@ -144,6 +147,22 @@
       <button class="button" id="send-summary" type="button">Отправить в Telegram</button>
       <button class="button button-primary" id="copy-summary" type="button">Скопировать Markdown</button>
     </div>
+  </dialog>
+
+  <dialog class="summary-dialog sources-dialog" id="sources-dialog" aria-labelledby="sources-title">
+    <div class="dialog-header">
+      <div><span class="eyebrow">WARDMD / КАТАЛОГ</span><h2 id="sources-title">Все источники</h2></div>
+      <button class="icon-button" id="close-sources" type="button" aria-label="Закрыть">×</button>
+    </div>
+    <div class="sources-toolbar">
+      <label class="search-field">
+        <span class="sr-only">Поиск по источникам</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16 16 5 5"/></svg>
+        <input id="sources-search" type="search" placeholder="Название, страна или тип…" autocomplete="off">
+      </label>
+      <span id="sources-dialog-count" role="status">Загрузка…</span>
+    </div>
+    <div class="sources-catalog" id="sources-catalog"></div>
   </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

@@ -7,9 +7,9 @@ const storage = {
   set(key, value) { localStorage.setItem(key, JSON.stringify(value)); },
 };
 const state = {
-  period: "year", scope: "russia", month: "", type: "all", tag: "", q: "", page: 1, pageSize: 40,
+  period: "year", scope: "all", month: "", type: "all", tag: "", q: "", page: 1, pageSize: 40,
   total: 0, articles: [], read: new Set(storage.get("wardmd:read")), favorites: new Set(storage.get("wardmd:fav")),
-  favoritesOnly: false, loading: false, summary: "", status: null,
+  favoritesOnly: false, loading: false, summary: "", status: null, sources: [],
 };
 let searchTimer;
 let toastTimer;
@@ -45,7 +45,7 @@ function saveSets() {
 }
 function updateReadCount() {
   $("#read-count").textContent = state.read.size;
-  const disabled = state.loading || (!state.status?.ai_configured && !state.status?.digest_at);
+  const disabled = state.loading;
   $("#summarize-button").disabled = disabled;
   $("#mobile-summarize").disabled = disabled;
   $("#summarize-button").textContent = "Открыть дайджест";
@@ -169,6 +169,7 @@ async function loadStatus() {
     $("#logout-form").hidden = data.public_access;
     $("#total-count").textContent = data.articles;
     $("#today-count").textContent = data.today;
+    $("#all-count").textContent = data.articles ?? 0;
     $("#russia-count").textContent = data.russia ?? 0;
     $("#international-count").textContent = data.international ?? 0;
     $("#live-label").textContent = data.running ? "СБОР ДАННЫХ" : "БАЗА АКТУАЛЬНА";
@@ -181,10 +182,11 @@ async function loadStatus() {
     $("#ai-warning").hidden = data.ai_configured;
     $("#telegram-label").textContent = !data.telegram.configured ? "Токен не настроен" : data.telegram.chat_ready ? "Дайджесты будут приходить в чат" : "Нажмите Start в боте";
     $("#bot-link").href = data.telegram.bot_url;
-    const scopedSources = data.sources.filter((source) => (source.scope || "russia") === state.scope);
-    $("#source-total").textContent = `${scopedSources.length} из ${data.configured_sources?.[state.scope] ?? scopedSources.length}`;
+    const scopedSources = data.sources.filter((source) => state.scope === "all" || (source.scope || "russia") === state.scope);
+    const visibleSources = scopedSources.slice(0, 8);
+    $("#source-total").textContent = `${visibleSources.length} из ${data.configured_sources?.[state.scope] ?? scopedSources.length}`;
     const sources = $("#source-list"); sources.replaceChildren();
-    scopedSources.forEach((source) => {
+    visibleSources.forEach((source) => {
       const row = document.createElement("div"); row.className = "source-row";
       const name = document.createElement("span"); name.textContent = source.source;
       const count = document.createElement("b"); count.textContent = source.count;
@@ -194,6 +196,54 @@ async function loadStatus() {
     updateReadCount();
     if (data.running) setTimeout(() => { loadStatus(); loadArticles(); }, 15000);
   } catch (error) { $("#update-line").textContent = error.message; }
+}
+function renderSources() {
+  const query = $("#sources-search").value.trim().toLowerCase();
+  const items = state.sources.filter((source) => [source.name, source.country, source.kind_label, source.scope]
+    .join(" ").toLowerCase().includes(query));
+  const catalog = $("#sources-catalog");
+  catalog.replaceChildren();
+  $("#sources-dialog-count").textContent = `${items.length} из ${state.sources.length}`;
+  items.forEach((source) => {
+    const row = document.createElement("a");
+    row.className = "source-catalog-row";
+    row.href = source.url;
+    row.target = "_blank";
+    row.rel = "noopener";
+    const main = document.createElement("span");
+    main.className = "source-catalog-main";
+    const name = document.createElement("strong");
+    name.textContent = source.name;
+    const meta = document.createElement("small");
+    const geography = source.scope === "russia" ? "Россия" : "Другие страны";
+    meta.textContent = `${geography} · ${source.kind_label} · ${source.country}`;
+    main.append(name, meta);
+    const count = document.createElement("b");
+    count.textContent = `${source.count} материалов`;
+    row.append(main, count);
+    catalog.append(row);
+  });
+  if (!items.length) {
+    const empty = document.createElement("p");
+    empty.className = "sources-empty";
+    empty.textContent = "По этому запросу источники не найдены.";
+    catalog.append(empty);
+  }
+}
+async function loadSources() {
+  $("#sources-dialog-count").textContent = "Загрузка…";
+  try {
+    const data = await api("/api/sources");
+    state.sources = data.items;
+    renderSources();
+  } catch (error) {
+    $("#sources-dialog-count").textContent = "Ошибка загрузки";
+    showToast(error.message, true);
+  }
+}
+function openSources() {
+  $("#sources-dialog").showModal();
+  loadSources();
 }
 async function refresh() {
   $("#refresh-button").disabled = true;
@@ -249,9 +299,13 @@ $("#scope-tabs").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-scope]"); if (!button || button.dataset.scope === state.scope) return;
   state.scope = button.dataset.scope; state.page = 1;
   $$("#scope-tabs button").forEach((item) => { const active = item === button; item.classList.toggle("active", active); item.setAttribute("aria-selected", String(active)); });
-  const international = state.scope === "international";
-  $("#feed-eyebrow").textContent = international ? "02 / ДРУГИЕ СТРАНЫ" : "02 / РОССИЯ";
-  $("#feed-title").textContent = international ? "Мировой опыт — на русском" : "Рынок без информационного шума";
+  const headings = {
+    all: ["02 / ВСЯ ЛЕНТА", "Все публикации — выбор за вами"],
+    russia: ["02 / РОССИЯ", "Российский рынок и практика"],
+    international: ["02 / ДРУГИЕ СТРАНЫ", "Мировой опыт — на русском"],
+  };
+  $("#feed-eyebrow").textContent = headings[state.scope][0];
+  $("#feed-title").textContent = headings[state.scope][1];
   loadArticles(); loadStatus();
 });
 $("#period-filter").addEventListener("click", (event) => {
@@ -275,6 +329,10 @@ $("#refresh-button").addEventListener("click", refresh); $("#summarize-button").
 $("#copy-summary").addEventListener("click", copySummary); $("#send-summary").addEventListener("click", sendSummary);
 $("#close-summary").addEventListener("click", () => $("#summary-dialog").close());
 $("#summary-dialog").addEventListener("click", (event) => { if (event.target === $("#summary-dialog")) $("#summary-dialog").close(); });
+$("#open-sources").addEventListener("click", openSources);
+$("#close-sources").addEventListener("click", () => $("#sources-dialog").close());
+$("#sources-dialog").addEventListener("click", (event) => { if (event.target === $("#sources-dialog")) $("#sources-dialog").close(); });
+$("#sources-search").addEventListener("input", renderSources);
 
 updateReadCount();
 Promise.all([loadStatus(), loadArticles()]);
