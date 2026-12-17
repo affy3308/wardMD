@@ -1,9 +1,7 @@
 import asyncio
-import json
 import logging
-import re
 
-from openai import AsyncOpenAI
+import httpx
 
 from app import config
 from app.db import Database
@@ -15,78 +13,79 @@ class TranslationError(RuntimeError):
     pass
 
 
-def parse_translation(content: str) -> dict[str, str]:
-    value = (content or "").strip()
-    value = re.sub(r"^```(?:json)?\s*|\s*```$", "", value, flags=re.I | re.S).strip()
-    start = value.find("{")
-    end = value.rfind("}")
-    if start < 0 or end <= start:
-        raise TranslationError("Kimi вернул перевод не в JSON")
+def translation_chunks(text: str, limit: int = 1800) -> list[str]:
+    remaining = (text or "").strip()
+    if not remaining:
+        return []
+    chunks = []
+    while len(remaining) > limit:
+        cut = remaining.rfind("\n", 0, limit)
+        if cut < limit // 2:
+            cut = remaining.rfind(" ", 0, limit)
+        if cut < limit // 2:
+            cut = limit
+        chunks.append(remaining[:cut].strip())
+        remaining = remaining[cut:].strip()
+    if remaining:
+        chunks.append(remaining)
+    return chunks
+
+
+def parse_google_translation(payload) -> str:
+    if not isinstance(payload, list) or not payload or not isinstance(payload[0], list):
+        raise TranslationError("Бесплатный переводчик вернул неверную структуру ответа")
     try:
-        payload = json.loads(value[start:end + 1])
-    except json.JSONDecodeError as exc:
-        raise TranslationError("Не удалось разобрать JSON перевода") from exc
-    if not isinstance(payload, dict):
-        raise TranslationError("Kimi вернул неверную структуру перевода")
-    result = {}
-    for key in ("title_ru", "summary_ru", "content_text_ru"):
-        field = payload.get(key, "")
-        if not isinstance(field, str):
-            raise TranslationError(f"Поле {key} должно быть строкой")
-        result[key] = field.strip()
-    if not result["title_ru"] or not result["content_text_ru"]:
-        raise TranslationError("Kimi вернул неполный перевод")
-    return result
+        parts = payload[0]
+        translated = "".join(part[0] for part in parts if isinstance(part, list) and part and part[0])
+    except (IndexError, TypeError) as exc:
+        raise TranslationError("Бесплатный переводчик вернул неверную структуру ответа") from exc
+    if not translated.strip():
+        raise TranslationError("Бесплатный переводчик вернул пустой перевод")
+    return translated.strip()
 
 
 class ArticleTranslator:
     def __init__(self, db: Database):
         self.db = db
-        self.client = AsyncOpenAI(
-            api_key=config.MOONSHOT_API_KEY,
-            base_url=config.MOONSHOT_BASE_URL,
-            timeout=120.0,
-        ) if config.MOONSHOT_API_KEY else None
+        self.client = httpx.AsyncClient(
+            timeout=httpx.Timeout(45.0, connect=15.0),
+            follow_redirects=True,
+            trust_env=False,
+            headers={"User-Agent": "Mozilla/5.0 WardMD/1.0"},
+        )
 
     async def close(self) -> None:
-        if self.client:
-            await self.client.close()
+        await self.client.aclose()
+
+    async def translate_text(self, text: str) -> str:
+        chunks = translation_chunks(text, config.FREE_TRANSLATION_CHUNK_CHARS)
+        translated_chunks = []
+        for index, chunk in enumerate(chunks):
+            try:
+                response = await self.client.get(
+                    config.FREE_TRANSLATION_URL,
+                    params={"client": "gtx", "sl": "auto", "tl": "ru", "dt": "t", "q": chunk},
+                )
+                response.raise_for_status()
+                translated_chunks.append(parse_google_translation(response.json()))
+            except Exception as exc:
+                raise TranslationError(f"Бесплатный переводчик не ответил: {exc}") from exc
+            if index + 1 < len(chunks) and config.FREE_TRANSLATION_DELAY_SECONDS:
+                await asyncio.sleep(config.FREE_TRANSLATION_DELAY_SECONDS)
+        return "\n".join(translated_chunks)
 
     async def translate_article(self, article: dict) -> dict[str, str]:
-        if not self.client:
-            raise TranslationError("Не задан MOONSHOT_API_KEY")
-        original = {
-            "title": article.get("title", ""),
-            "summary": article.get("summary", ""),
-            "content": (article.get("content_text") or article.get("summary") or "")[:config.TRANSLATION_CONTENT_CHARS],
-            "language": article.get("language", "en"),
+        content = (article.get("content_text") or article.get("summary") or "")[:config.TRANSLATION_CONTENT_CHARS]
+        title_ru = await self.translate_text(article.get("title", ""))
+        summary_ru = await self.translate_text(article.get("summary", ""))
+        content_text_ru = await self.translate_text(content)
+        if not title_ru or not content_text_ru:
+            raise TranslationError("Бесплатный переводчик вернул неполный перевод")
+        return {
+            "title_ru": title_ru[:1000],
+            "summary_ru": summary_ru[:4000],
+            "content_text_ru": content_text_ru[:50000],
         }
-        prompt = (
-            "Переведи материал на русский язык. Сохрани технический смысл, названия компаний, продуктов, "
-            "протоколов и единицы измерения. Ничего не добавляй, не сокращай текст и не делай выводов. "
-            "Если краткого описания нет, оставь summary_ru пустой строкой. Верни только JSON без Markdown "
-            "с тремя строковыми ключами: title_ru, summary_ru, content_text_ru.\n\n"
-            + json.dumps(original, ensure_ascii=False)
-        )
-        try:
-            response = await self.client.chat.completions.create(
-                model=config.MOONSHOT_MODEL,
-                messages=[
-                    {"role": "system", "content": "Ты профессиональный технический переводчик IoT, PropTech и систем безопасности."},
-                    {"role": "user", "content": prompt},
-                ],
-                extra_body={"thinking": {"type": "disabled"}},
-            )
-        except Exception as exc:
-            raise TranslationError(f"Kimi API не ответил: {exc}") from exc
-        content = response.choices[0].message.content if response.choices else ""
-        if not content:
-            raise TranslationError("Kimi API вернул пустой перевод")
-        result = parse_translation(content)
-        result["title_ru"] = result["title_ru"][:1000]
-        result["summary_ru"] = result["summary_ru"][:4000]
-        result["content_text_ru"] = result["content_text_ru"][:50000]
-        return result
 
     async def _translate_and_save(self, article: dict, semaphore: asyncio.Semaphore) -> bool:
         try:
@@ -104,8 +103,6 @@ class ArticleTranslator:
             return False
 
     async def translate_pending(self) -> int:
-        if not self.client:
-            return 0
         articles = await asyncio.to_thread(self.db.pending_translations, config.TRANSLATION_BATCH_SIZE)
         semaphore = asyncio.Semaphore(config.TRANSLATION_CONCURRENCY)
         results = await asyncio.gather(*(self._translate_and_save(article, semaphore) for article in articles))

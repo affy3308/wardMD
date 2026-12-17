@@ -2,12 +2,11 @@ import asyncio
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from app import config
 from app.db import Database
-from app.translator import ArticleTranslator, TranslationError, parse_translation
+from app.translator import ArticleTranslator, TranslationError, parse_google_translation, translation_chunks
 
 
 def foreign_article():
@@ -19,31 +18,49 @@ def foreign_article():
     }
 
 
-class FakeCompletions:
+class FakeResponse:
+    def __init__(self, text):
+        self.text = text
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return [[[f"Перевод: {self.text}", self.text]]]
+
+
+class FakeGoogleClient:
     def __init__(self, error=False):
         self.error = error
+        self.calls = []
 
-    async def create(self, **kwargs):
+    async def get(self, url, **kwargs):
+        text = kwargs["params"]["q"]
+        self.calls.append(text)
         if self.error:
             raise RuntimeError("temporary API failure")
-        content = '```json\n{"title_ru":"Датчик Matter","summary_ru":"Датчик Thread","content_text_ru":"Полный русский текст"}\n```'
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+        return FakeResponse(text)
+
+    async def aclose(self):
+        return None
 
 
-class ConcurrentCompletions:
+class ConcurrentGoogleClient:
     def __init__(self):
         self.active = 0
         self.max_active = 0
         self.requests = []
 
-    async def create(self, **kwargs):
+    async def get(self, url, **kwargs):
         self.requests.append(kwargs)
         self.active += 1
         self.max_active = max(self.max_active, self.active)
         await asyncio.sleep(0.02)
         self.active -= 1
-        content = '{"title_ru":"Перевод","summary_ru":"Анонс","content_text_ru":"Текст"}'
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+        return FakeResponse(kwargs["params"]["q"])
+
+    async def aclose(self):
+        return None
 
 
 class TranslatorTests(unittest.IsolatedAsyncioTestCase):
@@ -51,36 +68,39 @@ class TranslatorTests(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.db = Database(Path(self.temp.name) / "translation.db")
         self.db.save_articles([foreign_article()])
-        with patch("app.translator.config.MOONSHOT_API_KEY", ""):
+        with patch("app.config.MOONSHOT_API_KEY", ""):
             self.translator = ArticleTranslator(self.db)
 
-    def tearDown(self):
+    async def asyncTearDown(self):
+        await self.translator.close()
         self.temp.cleanup()
 
-    async def test_fenced_json_is_parsed(self):
-        result = parse_translation('```json\n{"title_ru":"Заголовок","summary_ru":"","content_text_ru":"Текст"}\n```')
-        self.assertEqual(result["title_ru"], "Заголовок")
+    async def test_google_payload_is_parsed(self):
+        self.assertEqual(parse_google_translation([[["Датчик", "Sensor"]]]), "Датчик")
         with self.assertRaises(TranslationError):
-            parse_translation("not json")
+            parse_google_translation("not json")
 
-    async def test_successful_translation_is_saved(self):
-        self.translator.client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+    async def test_free_translation_is_saved_without_kimi_key(self):
+        self.translator.client = FakeGoogleClient()
         self.assertEqual(await self.translator.translate_pending(), 1)
         article = self.db.get_articles([1])[0]
         self.assertEqual(article["translation_status"], "translated")
-        self.assertEqual(article["title_ru"], "Датчик Matter")
+        self.assertEqual(article["title_ru"], "Перевод: A Matter sensor for smart homes")
 
     async def test_failure_is_recorded_and_original_is_preserved(self):
-        self.translator.client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions(error=True)))
+        self.translator.client = FakeGoogleClient(error=True)
         self.assertEqual(await self.translator.translate_pending(), 0)
         article = self.db.get_articles([1])[0]
         self.assertEqual(article["translation_status"], "failed")
         self.assertEqual(article["title"], "A Matter sensor for smart homes")
         self.assertIn("temporary API failure", article["translation_error"])
 
-    async def test_missing_key_leaves_article_pending(self):
-        self.assertEqual(await self.translator.translate_pending(), 0)
-        self.assertEqual(self.db.get_articles([1])[0]["translation_status"], "pending")
+    async def test_long_text_is_chunked_without_loss(self):
+        text = "alpha " * 500
+        chunks = translation_chunks(text, 500)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(len(chunk) <= 500 for chunk in chunks))
+        self.assertEqual(" ".join(chunks), text.strip())
 
     async def test_quota_error_is_public_safe(self):
         error = RuntimeError("org-example <ak-prefix> insufficient balance secret-full")
@@ -91,7 +111,7 @@ class TranslatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ak-prefix", message)
         self.assertNotIn("secret-full", message)
 
-    async def test_translation_is_parallel_but_bounded_and_disables_thinking(self):
+    async def test_translation_is_parallel_but_bounded(self):
         articles = []
         for index in range(2, 6):
             item = foreign_article()
@@ -99,12 +119,13 @@ class TranslatorTests(unittest.IsolatedAsyncioTestCase):
             item["title"] = f"Matter sensor {index} for smart homes"
             articles.append(item)
         self.db.save_articles(articles)
-        completions = ConcurrentCompletions()
-        self.translator.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+        client = ConcurrentGoogleClient()
+        self.translator.client = client
         with patch("app.translator.config.TRANSLATION_CONCURRENCY", 2):
             self.assertEqual(await self.translator.translate_pending(), 5)
-        self.assertEqual(completions.max_active, 2)
-        self.assertTrue(all(request["extra_body"] == {"thinking": {"type": "disabled"}} for request in completions.requests))
+        self.assertEqual(client.max_active, 2)
+        self.assertTrue(all(request["params"]["tl"] == "ru" for request in client.requests))
+        self.assertTrue(all("key" not in request["params"] for request in client.requests))
 
 
 if __name__ == "__main__":

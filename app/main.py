@@ -272,6 +272,7 @@ async def api_status():
         "public_access": config.PUBLIC_ACCESS,
         "archive_start": config.ARCHIVE_START.isoformat(),
         "ai_configured": bool(config.MOONSHOT_API_KEY),
+        "translation_provider": "google_free",
         "proxy_configured": bool(config.PARSER_PROXY_URLS),
         "proxy_channels": len(config.PARSER_PROXY_URLS),
         "configured_sources": {
