@@ -3,6 +3,7 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
+from html import escape
 
 import httpx
 
@@ -30,6 +31,40 @@ DEFAULT_PREFERENCES = {"period": "week", "tags": [], "scope": "all", "content_ty
 
 class TelegramError(RuntimeError):
     pass
+
+
+def _inline_markdown_html(text: str) -> str:
+    pattern = re.compile(r"(\*\*[^*]+\*\*|\[[^\]]+\]\(https?://[^\s)]+\))")
+    parts = []
+    cursor = 0
+    for match in pattern.finditer(text):
+        parts.append(escape(text[cursor:match.start()]))
+        token = match.group(0)
+        if token.startswith("**"):
+            parts.append(f"<b>{escape(token[2:-2])}</b>")
+        else:
+            link = re.fullmatch(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", token)
+            parts.append(
+                f'<a href="{escape(link.group(2), quote=True)}">{escape(link.group(1))}</a>'
+            )
+        cursor = match.end()
+    parts.append(escape(text[cursor:]))
+    return "".join(parts)
+
+
+def markdown_to_telegram_html(markdown: str) -> str:
+    lines = []
+    for raw_line in markdown.splitlines():
+        line = raw_line.strip()
+        heading = re.match(r"^#{1,3}\s+(.+)$", line)
+        bullet = re.match(r"^[-*+]\s+(.+)$", line)
+        if heading:
+            lines.append(f"<b>{escape(heading.group(1))}</b>")
+        elif bullet:
+            lines.append("• " + _inline_markdown_html(bullet.group(1)))
+        else:
+            lines.append(_inline_markdown_html(line))
+    return "\n".join(lines).strip()
 
 
 def split_message(text: str, limit: int = 3900) -> list[str]:
@@ -279,13 +314,22 @@ class TelegramSender:
         })
         self._data(response)
 
+    async def _send_html(self, client: httpx.AsyncClient, chat_id: str, text: str) -> None:
+        response = await self._api(client, "sendMessage", json={
+            "chat_id": chat_id, "text": text, "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        })
+        self._data(response)
+
     async def _send_markdown(self, client: httpx.AsyncClient, chat_id: str, markdown: str, personalized: bool = False) -> int:
-        chunks = split_message(markdown)
+        chunks = split_message(markdown, 3000)
         sent = 0
         for index, chunk in enumerate(chunks, 1):
             heading = "WardMD · дайджест по вашим фильтрам" if personalized else "WardMD · дайджест"
-            prefix = f"{heading} ({index}/{len(chunks)})\n\n" if len(chunks) > 1 else f"{heading}\n\n"
-            await self._send_text(client, chat_id, prefix + chunk)
+            if len(chunks) > 1:
+                heading += f" ({index}/{len(chunks)})"
+            text = f"<b>{escape(heading)}</b>\n\n{markdown_to_telegram_html(chunk)}"
+            await self._send_html(client, chat_id, text)
             sent += 1
         return sent
 
