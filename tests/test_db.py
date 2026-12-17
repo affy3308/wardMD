@@ -1,0 +1,69 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from app.db import Database
+
+
+def article(article_id=1, title="Умный дом и Zigbee", url="https://habr.com/ru/post/1/"):
+    return {"url": url, "title": title, "source": "Хабр", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Опыт настройки", "content_text": "Текст", "content_type": "ux", "tags": ["протоколы_и_DIY"]}
+
+
+def foreign_article():
+    return {
+        "url": "https://example.com/matter", "title": "A Matter sensor for smart homes", "source": "International",
+        "published_at": "2026-05-11T12:00:00+00:00", "summary": "A Thread sensor", "content_text": "Full text",
+        "content_type": "industry", "tags": ["железо_и_датчики"], "country": "US", "language": "en",
+        "scope": "international", "translation_status": "pending",
+    }
+
+
+class DatabaseTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Database(Path(self.temp.name) / "test.db")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_url_and_title_are_deduplicated(self):
+        self.db.save_articles([article()])
+        found, inserted = self.db.save_articles([article(url="https://habr.com/ru/post/2/")])
+        self.assertEqual(inserted, 0)
+        self.assertEqual(self.db.stats()["articles"], 1)
+
+    def test_favorite_ids_filter(self):
+        self.db.save_articles([article(), article(2, "Домофон и СКУД", "https://habr.com/ru/post/2/")])
+        result = self.db.list_articles({"ids": [1]})
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["items"][0]["id"], 1)
+
+    def test_empty_favorites_return_nothing(self):
+        self.db.save_articles([article()])
+        self.assertEqual(self.db.list_articles({"ids": []})["total"], 0)
+
+    def test_scope_filter_and_translation_are_preserved(self):
+        self.db.save_articles([article(), foreign_article()])
+        international = self.db.list_articles({"scope": "international"})
+        self.assertEqual(international["total"], 1)
+        self.assertEqual(international["items"][0]["translation_status"], "pending")
+        article_id = international["items"][0]["id"]
+        self.db.save_translation(article_id, "Датчик Matter для умного дома", "Русский анонс", "Русский текст")
+        self.db.save_articles([foreign_article()])
+        translated = self.db.list_articles({"scope": "international", "q": "Русский"})
+        self.assertEqual(translated["total"], 1)
+        self.assertEqual(translated["items"][0]["translation_status"], "translated")
+        self.assertEqual(translated["items"][0]["title_ru"], "Датчик Matter для умного дома")
+        self.assertEqual(self.db.list_articles({"scope": "russia"})["total"], 1)
+
+    def test_pending_and_failed_translations_are_retried(self):
+        self.db.save_articles([foreign_article()])
+        article_id = self.db.pending_translations()[0]["id"]
+        self.db.fail_translation(article_id, "temporary")
+        pending = self.db.pending_translations()
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["translation_status"], "failed")
+
+
+if __name__ == "__main__":
+    unittest.main()

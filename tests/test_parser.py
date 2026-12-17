@@ -1,0 +1,78 @@
+import unittest
+from unittest.mock import patch
+
+import httpx
+
+from app.parser import NewsParser, make_article, parse_date
+
+
+class FakeClient:
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.calls = []
+
+    async def get(self, url, **kwargs):
+        self.calls.append(url)
+        if self.fail:
+            raise httpx.ConnectError("blocked")
+        return httpx.Response(200, request=httpx.Request("GET", url), content=b"ok")
+
+
+class ParserTests(unittest.TestCase):
+    def test_archive_start_is_enforced(self):
+        old = make_article("https://habr.com/ru/post/1/", "Умный дом", "Хабр", "2025-12-31T23:59:00+00:00", "Zigbee")
+        self.assertIsNone(old)
+
+    def test_relevant_2026_article_is_created(self):
+        item = make_article("https://habr.com/ru/post/2/", "Новый датчик для умного дома", "Хабр", "2026-03-01T10:00:00+00:00", "Matter и Thread")
+        self.assertIsNotNone(item)
+        self.assertIn("железо_и_датчики", item["tags"])
+
+    def test_foreign_article_has_translation_metadata(self):
+        item = make_article(
+            "https://example.com/matter-sensor", "New Matter sensor for a smart home", "International",
+            "2026-03-01T10:00:00+00:00", "A Thread sensor",
+            source_info={"country": "US", "language": "en", "scope": "international"},
+        )
+        self.assertEqual(item["scope"], "international")
+        self.assertEqual(item["translation_status"], "pending")
+
+    def test_human_readable_dates_are_supported(self):
+        self.assertTrue(parse_date("17 декабря 2026, 12:30").startswith("2026-12-17"))
+        self.assertTrue(parse_date("Dec 17, 2026").startswith("2026-12-17"))
+
+    def test_html_cards_are_parsed(self):
+        parser = NewsParser.__new__(NewsParser)
+        html = """<article><h2><a href='/news/matter-sensor'>Новый Matter датчик для умного дома</a></h2>
+        <time datetime='2026-11-01T10:00:00+03:00'></time><p>Zigbee и Thread</p></article>"""
+        items, old = parser._html_items(html, {"name": "Test", "url": "https://example.com/news/", "country": "RU", "language": "ru", "scope": "russia"})
+        self.assertFalse(old)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["url"], "https://example.com/news/matter-sensor")
+
+
+class ProxyFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_direct_failure_retries_through_proxy(self):
+        parser = NewsParser.__new__(NewsParser)
+        direct = FakeClient(fail=True)
+        proxy = FakeClient()
+        parser.clients = [("direct", direct), ("proxy-1", proxy)]
+        with patch("app.parser.config.PARSER_DELAY_SECONDS", 0), patch("app.parser.random.uniform", return_value=0):
+            response = await parser.get("https://example.com/feed")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(direct.calls, ["https://example.com/feed"])
+        self.assertEqual(proxy.calls, ["https://example.com/feed"])
+
+    async def test_proxy_is_not_used_after_direct_success(self):
+        parser = NewsParser.__new__(NewsParser)
+        direct = FakeClient()
+        proxy = FakeClient()
+        parser.clients = [("direct", direct), ("proxy-1", proxy)]
+        with patch("app.parser.config.PARSER_DELAY_SECONDS", 0), patch("app.parser.random.uniform", return_value=0):
+            await parser.get("https://example.com/feed")
+        self.assertEqual(len(direct.calls), 1)
+        self.assertEqual(proxy.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
