@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+from datetime import datetime, timezone
 
 import httpx
 
@@ -111,6 +112,14 @@ class TelegramSender:
         self.digest_handler = digest_handler
         self._update_offset = int(self.db.get_setting("telegram_update_offset", "0") or 0)
         self._updates_lock = asyncio.Lock()
+        self._last_poll_error = ""
+        self._last_poll_success_at = ""
+
+    def _safe_error(self, error: Exception) -> str:
+        message = str(error)
+        if config.TELEGRAM_BOT_TOKEN:
+            message = message.replace(config.TELEGRAM_BOT_TOKEN, "[redacted]")
+        return f"{type(error).__name__}: {message}"[:500]
 
     async def _api(self, client: httpx.AsyncClient, method: str, **kwargs) -> httpx.Response:
         if not config.TELEGRAM_BOT_TOKEN:
@@ -180,6 +189,8 @@ class TelegramSender:
             async with httpx.AsyncClient(timeout=timeout + 15) as client:
                 response = await self._api(client, "getUpdates", json=payload)
                 data = self._data(response)
+                self._last_poll_error = ""
+                self._last_poll_success_at = datetime.now(timezone.utc).isoformat()
                 for update in data.get("result", []):
                     update_id = int(update.get("update_id", 0))
                     try:
@@ -368,10 +379,8 @@ class TelegramSender:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                message = str(exc)
-                if config.TELEGRAM_BOT_TOKEN:
-                    message = message.replace(config.TELEGRAM_BOT_TOKEN, "[redacted]")
-                logger.warning("Telegram polling failed: %s", message)
+                self._last_poll_error = self._safe_error(exc)
+                logger.warning("Telegram polling failed: %s", self._last_poll_error)
                 await asyncio.sleep(5)
 
     async def discover_chat(self) -> str:
@@ -387,7 +396,14 @@ class TelegramSender:
     async def status(self) -> dict:
         if not config.TELEGRAM_BOT_TOKEN:
             return {"configured": False, "chat_ready": False, "bot_url": config.TELEGRAM_BOT_URL}
-        return {"configured": True, "chat_ready": bool(self.chat_ids()), "bot_url": config.TELEGRAM_BOT_URL}
+        return {
+            "configured": True,
+            "chat_ready": bool(self.chat_ids()),
+            "bot_url": config.TELEGRAM_BOT_URL,
+            "delivery": "long_polling",
+            "poll_error": self._last_poll_error,
+            "last_poll_success_at": self._last_poll_success_at,
+        }
 
     async def send_digest(self, markdown: str) -> int:
         chat_id = await self.discover_chat()
