@@ -111,6 +111,24 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(catalog[name]["url"], url)
             self.assertEqual(catalog[name]["scope"], "russia")
 
+    def test_smart_home_operators_and_regional_players_are_polled(self):
+        expected = {
+            "Ростелеком — Telegram": "https://t.me/s/rostelecomofficial",
+            "Дом.ру — Telegram": "https://t.me/s/domru_official",
+            "Уфанет — Telegram": "https://t.me/s/ufanet_official",
+            "РосДомофон — блог": "https://rosdomofon.com/blogs",
+            "РосДомофон — Telegram": "https://t.me/s/rosdomofon",
+            "RamNet — новости": "https://ramnet.ru/o-kompanii/novosti/",
+            "Телевокс — новости": "https://televox.online/novosti/",
+            "Орион телеком — Telegram": "https://t.me/s/oriontelecom",
+            "HiTE PRO — Telegram": "https://t.me/s/hitepro",
+        }
+        catalog = {item["name"]: item for item in SOURCES}
+        for name, url in expected.items():
+            self.assertEqual(catalog[name]["url"], url)
+            self.assertEqual(catalog[name]["scope"], "russia")
+        self.assertEqual(len(catalog), len(SOURCES))
+
 
 class TelegramFallbackTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):

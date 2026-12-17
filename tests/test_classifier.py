@@ -44,6 +44,12 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(programming["tags"], ["протоколы_и_DIY"])
         self.assertTrue(classify("Thread protocol for smart home sensors", "Matter and Zigbee")["relevant"])
 
+    def test_smart_home_operator_brands_are_classified(self):
+        intercom = classify("РосДомофон представил обновление", "Новые функции приложения")
+        hardware = classify("HiTE PRO представил новинку", "Беспроводное управление освещением")
+        self.assertIn("домофония_и_СКУД", intercom["tags"])
+        self.assertIn("железо_и_датчики", hardware["tags"])
+
     def test_title_normalization(self):
         self.assertEqual(title_key("Умный дом: обзор!"), title_key("умный дом обзор"))
 
