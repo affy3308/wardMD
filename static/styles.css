@@ -119,6 +119,16 @@ h1,h2,p{margin-top:0}
 .source-row{display:grid;grid-template-columns:1fr auto;gap:12px;color:var(--muted);font-size:12px}
 .source-row b{color:var(--text);font:500 12px var(--font-mono)}
 .sources-open{margin-top:20px}
+.quick-guide{padding:0 22px;border-bottom:1px solid var(--line)}
+.quick-guide summary{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:48px;color:var(--muted);font:500 11px var(--font-mono);letter-spacing:.5px;cursor:pointer;list-style:none}
+.quick-guide summary::-webkit-details-marker{display:none}
+.quick-guide summary small{color:var(--muted);font:400 10px var(--font-mono);letter-spacing:0}
+.quick-guide summary:after{content:"+";color:var(--cyan);font:400 18px var(--font-mono)}
+.quick-guide[open] summary:after{content:"−"}
+.quick-guide[open] summary{color:var(--text)}
+.quick-guide ol{margin:0;padding:0 0 16px 18px;color:var(--muted);font-size:12px;line-height:1.55}
+.quick-guide li+li{margin-top:8px}
+.quick-guide strong{color:var(--text);font-weight:500}
 .legend-panel p{margin:10px 0;color:var(--muted);font-size:12px}
 .legend{display:inline-block;width:7px;height:7px;margin-right:8px;background:var(--cyan)}
 .legend.ux{background:var(--amber)}
@@ -162,6 +172,21 @@ h1,h2,p{margin-top:0}
 .source-catalog-row>b{flex:none;color:var(--muted);font:400 11px var(--font-mono);font-variant-numeric:tabular-nums}
 .source-catalog-row>b:after{content:"↗";display:inline-block;margin-left:10px;color:var(--cyan);transform:rotate(0deg)}
 .sources-empty{margin:0;padding:32px 24px;color:var(--muted)}
+.subscription-open{margin-top:12px}
+.subscription-dialog{width:min(760px,calc(100% - 32px))}
+.subscription-body{flex:1 1 auto;min-height:0;margin:0;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.subscription-intro{margin:0;padding:20px 24px;color:var(--muted);font-size:14px}
+.subscription-group{margin:0;padding:18px 24px;border:0;border-top:1px solid var(--line)}
+.subscription-group legend{padding:0 0 10px;color:var(--text);font:500 12px/1.4 var(--font-mono);letter-spacing:.5px;text-transform:uppercase}
+.subscription-group legend small{margin-left:8px;color:var(--muted);font:400 10px var(--font-mono);letter-spacing:0;text-transform:none}
+.subscription-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.subscription-option{display:flex;align-items:center;gap:10px;min-height:44px;padding:8px 10px;border:1px solid var(--line);background:var(--base-0);color:var(--muted);font-size:13px;cursor:pointer}
+.subscription-option:hover{border-color:var(--cyan);color:var(--text)}
+.subscription-option:has(input:checked){border-color:var(--cyan);color:var(--cyan);background:var(--base-2)}
+.subscription-option input{flex:0 0 17px;width:17px;height:17px;margin:0;accent-color:var(--cyan)}
+.subscription-hint{margin:10px 0 0;color:var(--muted);font-size:12px}
+.subscription-auto{margin:0;padding:14px 24px;border-top:1px solid var(--line)}
+.subscription-dialog .dialog-actions .button{text-decoration:none}
 .toast{position:fixed;z-index:50;right:20px;bottom:20px;max-width:360px;padding:13px 16px;border:1px solid var(--cyan);background:var(--base-2);color:var(--text);font-size:14px;opacity:0;pointer-events:none;transform:translateY(10px);transition:opacity .2s,transform .2s}
 .toast.show{opacity:1;transform:translateY(0)}
 .toast.error{border-color:var(--red)}
@@ -189,6 +214,7 @@ h1,h2,p{margin-top:0}
 @media(max-width:1250px){.workspace{grid-template-columns:230px minmax(0,1fr)}
 .insights{position:static;grid-column:1/-1;display:grid;grid-template-columns:1.2fr 1fr 1fr;max-height:none;border-left:0;border-top:1px solid var(--line)}
 .digest-panel,.sources-panel,.legend-panel{border-bottom:0;border-right:1px solid var(--line)}
+.quick-guide{grid-column:1/-1;border-right:0}
 .filters{top:77px}
 .optional{display:none}
 }
@@ -232,6 +258,8 @@ h1,h2,p{margin-top:0}
 .dialog-actions .button{width:100%}
 .dialog-actions>span{width:100%;flex:auto}
 .markdown-output{padding:18px;font-size:16px}
+.subscription-intro,.subscription-group,.subscription-auto{padding-left:16px;padding-right:16px}
+.subscription-options{grid-template-columns:1fr}
 .sources-toolbar{align-items:stretch;flex-direction:column;padding:14px 16px;gap:8px}
 .source-catalog-row{align-items:flex-start;flex-direction:column;gap:8px;padding:14px 16px}
 .source-catalog-row>b{font-size:12px}
