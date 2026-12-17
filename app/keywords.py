@@ -4,6 +4,7 @@ CATEGORY_KEYWORDS = {
         "construction technology", "девелопер", "девелопмент", "застройщик", "цифровизация недвижимости",
         "цифровизация строительства", "цифровая трансформация девелопера", "bim", "тим", "цифровой двойник",
         "квартирография", "геоаналитика", "управление строительством", "технологии строительства",
+        "домиленд", "domyland", "ujin", "profitbase", "диспетчер 24", "oico", "becar",
     },
     "умные_здания_и_BMS": {
         "умное здание", "умный офис", "smart building", "intelligent building", "digital building",
@@ -95,6 +96,7 @@ RELEVANCE_KEYWORDS = {
     "zigbee", "z-wave", "zwave", "lorawan", "knx", "bacnet", "modbus",
     "esphome", "home assistant", "sprut.hub", "spruthub", "wiren board", "openhab", "zigbee2mqtt",
     "osdp", "onvif", "bim", "цифровой двойник", "квартирография",
+    "домиленд", "domyland", "ujin", "profitbase", "диспетчер 24", "oico", "becar",
 }
 
 STOP_WORDS = {
@@ -125,6 +127,11 @@ def source(name: str, url: str, *, country: str = "RU", language: str = "ru", ki
 SOURCES = [
     source("PropTech.Media", "https://feeds.tildaapi.com/api/getfeed/?feeduid=768052739921&recid=546451799&size=50&slice=1&sort%5Bdate%5D=desc", kind="tilda_feed"),
     source("Digital Developer", "https://digitaldeveloper.ru/"),
+    source("Домиленд", "https://domyland.ru/news"),
+    source("Ujin", "https://ujin.tech/feed/", kind="rss"),
+    source("Profitbase", "https://blog.profitbase.ru/rss/", kind="rss"),
+    source("Диспетчер 24 / OICO", "https://ds24.ru/news/update/"),
+    source("Becar", "https://becar.pro/news/"),
     source("ПИК — Telegram", "https://t.me/s/pik_ru", kind="telegram"),
     source("ГК ФСК — Telegram", "https://t.me/s/gk_fsk", kind="telegram"),
     source("Первый ДСК — Telegram", "https://t.me/s/pervyidsk", kind="telegram"),

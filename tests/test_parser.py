@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from app.keywords import SOURCES
 from app.parser import NewsParser, diagnostic_url, make_article, parse_date
 from deploy.diagnose_telegram import inspect_response
 from deploy.fetch_fonts import FONT_NAMES, install_fonts
@@ -96,6 +97,19 @@ class ParserTests(unittest.TestCase):
         self.assertFalse(old)
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["url"], "https://example.com/news/matter-sensor")
+
+    def test_official_proptech_company_sites_are_polled(self):
+        expected = {
+            "Домиленд": "https://domyland.ru/news",
+            "Ujin": "https://ujin.tech/feed/",
+            "Profitbase": "https://blog.profitbase.ru/rss/",
+            "Диспетчер 24 / OICO": "https://ds24.ru/news/update/",
+            "Becar": "https://becar.pro/news/",
+        }
+        catalog = {item["name"]: item for item in SOURCES}
+        for name, url in expected.items():
+            self.assertEqual(catalog[name]["url"], url)
+            self.assertEqual(catalog[name]["scope"], "russia")
 
 
 class TelegramFallbackTests(unittest.IsolatedAsyncioTestCase):

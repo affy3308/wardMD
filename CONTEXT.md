@@ -34,7 +34,8 @@ WardMD — публичный сайт с опциональной пароль�
 
 - FastAPI, SQLite WAL, APScheduler AsyncIOScheduler, один Uvicorn worker.
 - Лёгкий HTML/CSS/JavaScript frontend без npm runtime и внешних CDN; шрифты IBM Plex Sans/Mono хранятся локально, включая кириллицу.
-- В `app/keywords.py` настроены 44 источника: профильные медиа, PropTech/ЖКХ-порталы, производители оборудования, девелоперы и международные первоисточники.
+- В `app/keywords.py` настроены 49 источников: профильные медиа, PropTech/ЖКХ-порталы, производители оборудования, девелоперы и международные первоисточники.
+- Официальные сайты PropTech-команд добавлены в обычный опрос: Домиленд (`domyland.ru/news`), Ujin (WordPress RSS), Profitbase (Ghost RSS), Диспетчер 24 / OICO и Becar. Их бренды также учитываются при PropTech-классификации. Парковочные домены и страницы без новостного раздела в каталог не включались.
 - Семь Telegram-источников: ПИК, ГК ФСК, Первый ДСК, STONE, А101, Брусника и ДОМ.РФ Тех. `gk_samolet` не добавлен: проверенный адрес вёл на посторонний канал.
 - Парсеры: RSS/Atom, feed autodiscovery, HTML-карточки, Tilda JSON feed и публичные страницы `https://t.me/s/<channel>`.
 - Для каждого HTTP-запроса используется direct-first подход, затем по очереди отдельные HTTP/SOCKS5-прокси WardMD. Системная маршрутизация и трафик vanguardMD не меняются.
@@ -96,6 +97,6 @@ GitHub Actions использует `VPS_PASSWORD`, `TELEGRAM_BOT_TOKEN`, `MOONS
 - Диагностика production подтвердила причину прежних нулевых counts: direct `t.me` завершался `ConnectTimeout`. Все семь каналов успешно получены через `rss-bridge`, для каждого `status=ok`, HTTP 200 и валидные записи.
 - Для выпуска пройдены 59 автотестов, compileall, shell syntax, JavaScript syntax и `git diff --check`. Сайт и API остаются доступными после сбора, повторного тяжёлого self-test модели не было.
 - `proxy_channels=0`, `telegram.configured=true`, `telegram.chat_ready=false`. Для персональных дайджестов пользователю нужно повторно нажать Start в `@WrdMD_bot`.
-- В ветке `fix/telegram-rss-and-memory` подготовлен следующий release candidate, ещё не развёрнутый на production: диагностика Bot API, ограничение памяти служебных хранилищ, метрики RSS и read-only замеры памяти сервера до/после deploy. Для него пройден 61 автотест, compileall, shell syntax, JavaScript syntax и `git diff --check`.
+- В ветке `fix/telegram-rss-and-memory` подготовлен следующий release candidate, ещё не развёрнутый на production: диагностика Bot API, ограничение памяти служебных хранилищ, метрики RSS, read-only замеры памяти сервера до/после deploy и пять официальных PropTech-сайтов в опросе. Для него пройдены 62 автотеста, compileall, shell syntax, JavaScript syntax и `git diff --check`.
 - Причина неработающего Start на production будет определена по `telegram.poll_error` после deploy. Успешный unit-test `/start` подтверждает регистрацию чата и отправку inline-настроек, но не заменяет проверку сетевого long polling. Webhook сам по себе не решит проблему исходящих `sendMessage/editMessageText`, если Bot API недоступен с VPS.
 - Сразу после deploy проверить `telegram.poll_error`, `telegram.last_poll_success_at`, `telegram.chat_ready`, `process.rss_mb`, `process.peak_rss_mb`, `process.background_tasks` и deploy-логи `WARDMD_MEMORY_BEFORE/AFTER`. Затем повторно нажать Start и сравнить RSS между циклами; заранее утечку памяти устранённой не считать.
