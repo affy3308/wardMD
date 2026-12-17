@@ -178,6 +178,15 @@ async def run_parser(mode: str) -> None:
             parser_state.update(running=False, mode=None, started_at=None)
 
 
+async def run_telegram_diagnostics() -> None:
+    from deploy.diagnose_telegram import main as diagnose_telegram
+
+    try:
+        await asyncio.to_thread(diagnose_telegram)
+    except Exception:
+        logger.exception("Telegram source diagnostics failed")
+
+
 async def resume_ai_work() -> None:
     try:
         translated = await translator.translate_pending()
@@ -202,6 +211,9 @@ async def lifespan(_: FastAPI):
     scheduler.start()
     if config.TELEGRAM_BOT_TOKEN:
         task = asyncio.create_task(telegram.poll_updates())
+        background_tasks.add(task)
+        task.add_done_callback(background_tasks.discard)
+        task = asyncio.create_task(run_telegram_diagnostics())
         background_tasks.add(task)
         task.add_done_callback(background_tasks.discard)
     if await asyncio.to_thread(db.is_empty):
