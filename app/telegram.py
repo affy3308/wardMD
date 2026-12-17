@@ -26,7 +26,15 @@ TAG_LABELS = {
     "бизнес_и_рынок": "Бизнес и рынок",
     "разное": "Разное",
 }
-DEFAULT_PREFERENCES = {"period": "week", "tags": [], "scope": "all", "content_type": "all", "auto": True}
+CONTENT_TYPES = ("industry", "ux")
+DEFAULT_PREFERENCES = {
+    "period": "week",
+    "tags": [],
+    "scope": "all",
+    "content_types": [],
+    "content_type": "all",
+    "auto": True,
+}
 
 
 class TelegramError(RuntimeError):
@@ -84,29 +92,79 @@ def split_message(text: str, limit: int = 3900) -> list[str]:
 
 
 def normalize_preferences(value: dict | None = None) -> dict:
-    value = value or {}
+    value = value if isinstance(value, dict) else {}
     period = value.get("period") if value.get("period") in PERIOD_LABELS else DEFAULT_PREFERENCES["period"]
     scope = value.get("scope") if value.get("scope") in SCOPE_LABELS else DEFAULT_PREFERENCES["scope"]
-    content_type = value.get("content_type") if value.get("content_type") in TYPE_LABELS else "all"
+    raw_content_types = value.get("content_types")
+    if isinstance(raw_content_types, list):
+        content_types = [
+            item for item in dict.fromkeys(raw_content_types)
+            if item in CONTENT_TYPES
+        ]
+    else:
+        legacy_type = value.get("content_type")
+        content_types = [legacy_type] if legacy_type in CONTENT_TYPES else []
     tags = [tag for tag in dict.fromkeys(value.get("tags") or []) if tag in TAG_LABELS]
     return {
         "period": period,
         "tags": tags,
         "scope": scope,
-        "content_type": content_type,
+        "content_types": content_types,
+        "content_type": content_types[0] if len(content_types) == 1 else "all",
         "auto": bool(value.get("auto", True)),
     }
 
 
+def encode_web_preferences(preferences: dict) -> str:
+    value = normalize_preferences(preferences)
+    period = tuple(PERIOD_LABELS).index(value["period"])
+    scope = tuple(SCOPE_LABELS).index(value["scope"])
+    type_mask = sum(1 << CONTENT_TYPES.index(item) for item in value["content_types"])
+    tag_mask = sum(1 << tuple(TAG_LABELS).index(item) for item in value["tags"])
+    return f"web1_{period}_{scope}_{type_mask:x}_{tag_mask:x}_{int(value['auto'])}"
+
+
+def decode_web_preferences(payload: str) -> dict:
+    try:
+        if len(payload) > 64:
+            raise ValueError
+        prefix, period, scope, types, tags, automatic = payload.split("_")
+        if prefix != "web1":
+            raise ValueError
+        period_index = int(period)
+        scope_index = int(scope)
+        type_mask = int(types, 16)
+        tag_mask = int(tags, 16)
+        if not (
+            0 <= period_index < len(PERIOD_LABELS)
+            and 0 <= scope_index < len(SCOPE_LABELS)
+            and 0 <= type_mask < (1 << len(CONTENT_TYPES))
+            and 0 <= tag_mask < (1 << len(TAG_LABELS))
+            and automatic in {"0", "1"}
+        ):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise ValueError("Некорректные настройки подписки") from None
+    return normalize_preferences({
+        "period": tuple(PERIOD_LABELS)[period_index],
+        "scope": tuple(SCOPE_LABELS)[scope_index],
+        "content_types": [item for index, item in enumerate(CONTENT_TYPES) if type_mask & (1 << index)],
+        "tags": [item for index, item in enumerate(TAG_LABELS) if tag_mask & (1 << index)],
+        "auto": automatic == "1",
+    })
+
+
 def settings_text(preferences: dict) -> str:
+    preferences = normalize_preferences(preferences)
     topics = ", ".join(TAG_LABELS[tag] for tag in preferences["tags"]) if preferences["tags"] else "все темы"
+    categories = ", ".join(TYPE_LABELS[item] for item in preferences["content_types"]) or TYPE_LABELS["all"]
     automatic = "включена" if preferences["auto"] else "выключена"
     return (
         "Настройки WardMD\n\n"
         f"Период: {PERIOD_LABELS[preferences['period']]}\n"
         f"Темы: {topics}\n"
         f"География: {SCOPE_LABELS[preferences['scope']]}\n"
-        f"Тип: {TYPE_LABELS[preferences['content_type']]}\n"
+        f"Категории: {categories}\n"
         f"Автоматическая рассылка после обновления источников: {automatic}.\n\n"
         "Выберите настройку или сформируйте дайджест. После него можно написать, например, «ссылки 1 3 5»."
     )
@@ -117,12 +175,17 @@ def _button(text: str, data: str) -> dict:
 
 
 def settings_keyboard(preferences: dict, menu: str = "root") -> dict:
+    preferences = normalize_preferences(preferences)
     if menu == "period":
         rows = [[_button(label, f"period:{key}")] for key, label in PERIOD_LABELS.items()]
     elif menu == "scope":
         rows = [[_button(label, f"scope:{key}")] for key, label in SCOPE_LABELS.items()]
     elif menu == "type":
-        rows = [[_button(label, f"type:{key}")] for key, label in TYPE_LABELS.items()]
+        rows = []
+        for key in CONTENT_TYPES:
+            selected = "✓ " if key in preferences["content_types"] else ""
+            rows.append([_button(selected + TYPE_LABELS[key], f"type:{key}")])
+        rows.append([_button("Все категории", "types:clear")])
     elif menu == "tags":
         rows = []
         for key, label in TAG_LABELS.items():
@@ -133,7 +196,7 @@ def settings_keyboard(preferences: dict, menu: str = "root") -> dict:
         automatic = "Выключить авторассылку" if preferences["auto"] else "Включить авторассылку"
         return {"inline_keyboard": [
             [_button("Период", "menu:period"), _button("Темы", "menu:tags")],
-            [_button("География", "menu:scope"), _button("Тип материалов", "menu:type")],
+            [_button("География", "menu:scope"), _button("Категории", "menu:type")],
             [_button(automatic, "auto:toggle")],
             [_button("Сформировать дайджест", "digest:now")],
         ]}
@@ -248,7 +311,16 @@ class TelegramSender:
         text = str(message.get("text") or "").strip()
         command = text.split(maxsplit=1)[0].split("@", 1)[0].lower() if text else ""
         if command in {"/start", "/settings"}:
-            await self._show_settings(client, chat_id, self.preferences(chat_id))
+            preferences = self.preferences(chat_id)
+            argument = text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else ""
+            if command == "/start" and argument.startswith("web1_"):
+                try:
+                    preferences = decode_web_preferences(argument)
+                except ValueError:
+                    logger.warning("Ignored invalid website preferences for chat %s", chat_id)
+                else:
+                    self.save_preferences(chat_id, preferences)
+            await self._show_settings(client, chat_id, preferences)
         elif command == "/digest":
             await self.send_personal_digest(chat_id)
         elif command == "/help":
@@ -282,6 +354,8 @@ class TelegramSender:
             return
         if data == "tags:clear":
             preferences["tags"] = []
+        elif data == "types:clear":
+            preferences["content_types"] = []
         elif data.startswith("tag:"):
             tag = data.split(":", 1)[1]
             if tag not in TAG_LABELS:
@@ -300,12 +374,24 @@ class TelegramSender:
                 preferences["scope"] = value
         elif data.startswith("type:"):
             value = data.split(":", 1)[1]
-            if value in TYPE_LABELS:
-                preferences["content_type"] = value
+            if value == "all":
+                preferences["content_types"] = []
+            elif value in CONTENT_TYPES:
+                if value in preferences["content_types"]:
+                    preferences["content_types"].remove(value)
+                else:
+                    preferences["content_types"].append(value)
+            else:
+                return
         else:
             return
         self.save_preferences(chat_id, preferences)
-        menu = "tags" if data.startswith(("tag:", "tags:")) else "root"
+        if data.startswith(("tag:", "tags:")):
+            menu = "tags"
+        elif data.startswith(("type:", "types:")):
+            menu = "type"
+        else:
+            menu = "root"
         await self._show_settings(client, chat_id, preferences, menu, message_id)
 
     async def _send_text(self, client: httpx.AsyncClient, chat_id: str, text: str) -> None:
