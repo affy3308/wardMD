@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from app.parser import NewsParser, make_article, parse_date
+from deploy.diagnose_telegram import inspect_response
 from deploy.fetch_fonts import FONT_NAMES, install_fonts
 
 
@@ -67,6 +68,19 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(items[0]["url"], "https://t.me/developer/101")
         self.assertEqual(items[0]["title"], "Единый стандарт цифровых моделей школ")
         self.assertIn("Требования", items[0]["content_text"])
+
+    def test_telegram_diagnostics_count_valid_posts(self):
+        parser = NewsParser.__new__(NewsParser)
+        html = """<html><head><title>Девелопер — Telegram</title></head><body>
+        <div class='tgme_widget_message' data-post='developer/101'>
+        <div class='tgme_widget_message_text'>Цифровая модель здания</div>
+        <a class='tgme_widget_message_date'><time datetime='2026-12-17T10:00:00+00:00'></time></a></div>
+        </body></html>""".encode("utf-8")
+        response = httpx.Response(200, request=httpx.Request("GET", "https://t.me/s/developer"), content=html)
+        result = inspect_response(parser, response, {"name": "Девелопер — Telegram"})
+        self.assertEqual(result["status"], 200)
+        self.assertEqual(result["post_nodes"], 1)
+        self.assertEqual(result["valid_posts"], 1)
 
     def test_html_cards_are_parsed(self):
         parser = NewsParser.__new__(NewsParser)
