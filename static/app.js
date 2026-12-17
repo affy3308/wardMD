@@ -363,6 +363,37 @@ async function sendSummary() {
   catch (error) { $("#summary-status").textContent = error.message; showToast(error.message, true); }
   finally { $("#send-summary").disabled = false; }
 }
+const SUBSCRIPTION_TAGS = [
+  "proptech_и_девелопмент", "умные_здания_и_BMS", "эксплуатация_и_УК",
+  "железо_и_датчики", "протоколы_и_DIY", "домофония_и_СКУД",
+  "приложения_ЖКХ", "бизнес_и_рынок", "разное",
+];
+function subscriptionPayload() {
+  const form = $("#subscription-form");
+  const data = new FormData(form);
+  const period = ["day", "week", "month", "all"].indexOf(data.get("period") || "week");
+  const scope = ["all", "russia", "international"].indexOf(data.get("scope") || "all");
+  const categories = data.getAll("content_types");
+  const topics = data.getAll("tags");
+  const typeMask = ["industry", "ux"].reduce((mask, key, index) => categories.includes(key) ? mask | (1 << index) : mask, 0);
+  const tagMask = SUBSCRIPTION_TAGS.reduce((mask, key, index) => topics.includes(key) ? mask | (1 << index) : mask, 0);
+  const automatic = form.elements.auto.checked ? 1 : 0;
+  return `web1_${Math.max(0, period)}_${Math.max(0, scope)}_${typeMask.toString(16)}_${tagMask.toString(16)}_${automatic}`;
+}
+function updateSubscriptionLink() {
+  const botUrl = state.status?.telegram?.bot_url || "https://t.me/WrdMD_bot";
+  const url = new URL(botUrl);
+  url.searchParams.set("start", subscriptionPayload());
+  $("#subscription-link").href = url.toString();
+  const topics = new FormData($("#subscription-form")).getAll("tags").length;
+  const categories = new FormData($("#subscription-form")).getAll("content_types").length;
+  const selection = `${topics ? `Тем: ${topics}` : "Все темы"} · ${categories ? `категорий: ${categories}` : "все категории"}`;
+  $("#subscription-selection").textContent = `${selection}. В боте нажмите Start.`;
+}
+function openSubscription() {
+  updateSubscriptionLink();
+  $("#subscription-dialog").showModal();
+}
 
 $("#scope-tabs").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-scope]"); if (!button || button.dataset.scope === state.scope) return;
@@ -402,6 +433,11 @@ $("#open-sources").addEventListener("click", openSources);
 $("#close-sources").addEventListener("click", () => $("#sources-dialog").close());
 $("#sources-dialog").addEventListener("click", (event) => { if (event.target === $("#sources-dialog")) $("#sources-dialog").close(); });
 $("#sources-search").addEventListener("input", renderSources);
+$("#open-subscription").addEventListener("click", openSubscription);
+$("#close-subscription").addEventListener("click", () => $("#subscription-dialog").close());
+$("#subscription-dialog").addEventListener("click", (event) => { if (event.target === $("#subscription-dialog")) $("#subscription-dialog").close(); });
+$("#subscription-form").addEventListener("change", updateSubscriptionLink);
+$("#subscription-link").addEventListener("click", updateSubscriptionLink);
 
 updateReadCount();
 Promise.all([loadStatus(), loadArticles()]);
