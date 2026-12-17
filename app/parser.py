@@ -167,8 +167,6 @@ class NewsParser:
             except Exception as exc:
                 logger.error("Parser proxy-%s could not be initialized: %s", index, exc)
         self.client = self.clients[0][1]
-        self.source_issues: list[dict] = []
-        self.last_telegram_response: dict = {}
 
     @staticmethod
     def _new_client(proxy_url: str | None = None) -> httpx.AsyncClient:
@@ -205,8 +203,6 @@ class NewsParser:
 
     async def collect(self, backfill: bool = False) -> list[dict]:
         articles: dict[str, dict] = {}
-        self.source_issues = []
-        self.last_telegram_response = {}
 
         def add(items: list[dict | None]) -> None:
             for item in items:
@@ -215,20 +211,8 @@ class NewsParser:
 
         for source_info in SOURCES:
             try:
-                items = await self._collect_source(source_info, backfill)
-                add(items)
-                if source_info["kind"] == "telegram" and not any(items):
-                    self.source_issues.append({
-                        "source": source_info["name"],
-                        "type": "empty_telegram",
-                        "detail": self.last_telegram_response,
-                    })
+                add(await self._collect_source(source_info, backfill))
             except Exception as exc:
-                self.source_issues.append({
-                    "source": source_info["name"],
-                    "type": type(exc).__name__,
-                    "detail": str(exc)[:500],
-                })
                 logger.warning("Source failed %s: %s", source_info["name"], exc)
 
         if backfill:
@@ -272,13 +256,6 @@ class NewsParser:
                 items, old_found = self._tilda_feed_items(response.json(), source_info)
                 feed_found = True
             elif source_info["kind"] == "telegram":
-                self.last_telegram_response = {
-                    "status": response.status_code,
-                    "url": str(response.url),
-                    "bytes": len(response.content),
-                    "post_nodes": response.text.count("tgme_widget_message"),
-                    "text_nodes": response.text.count("tgme_widget_message_text"),
-                }
                 items, old_found = self._telegram_items(response.text, source_info)
                 feed_found = True
             elif source_info["kind"] in {"rss", "auto"}:
