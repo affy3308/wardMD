@@ -1,0 +1,253 @@
+"use strict";
+
+const $ = (selector) => document.querySelector(selector);
+const $$ = (selector) => [...document.querySelectorAll(selector)];
+const storage = {
+  get(key) { try { return JSON.parse(localStorage.getItem(key) || "[]"); } catch { return []; } },
+  set(key, value) { localStorage.setItem(key, JSON.stringify(value)); },
+};
+const state = {
+  period: "year", month: "", type: "all", tag: "", q: "", page: 1, pageSize: 40,
+  total: 0, articles: [], read: new Set(storage.get("wardmd:read")), favorites: new Set(storage.get("wardmd:fav")),
+  favoritesOnly: false, loading: false, summary: "", status: null,
+};
+let searchTimer;
+let toastTimer;
+
+function escapeText(value) { return String(value ?? ""); }
+function showToast(message, error = false) {
+  const toast = $("#toast");
+  toast.textContent = message;
+  toast.classList.toggle("error", error);
+  toast.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.remove("show"), 4200);
+}
+async function api(url, options = {}) {
+  const response = await fetch(url, { headers: { "Content-Type": "application/json", ...(options.headers || {}) }, ...options });
+  if (response.status === 401) { window.location.href = "/login"; throw new Error("Требуется вход"); }
+  let data = {};
+  try { data = await response.json(); } catch { data = {}; }
+  if (!response.ok) throw new Error(data.detail || `Ошибка ${response.status}`);
+  return data;
+}
+function formatDate(value) {
+  const date = new Date(value);
+  return new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(date);
+}
+function formatRun(value) {
+  if (!value) return "Обновление ещё не выполнялось";
+  return `${formatDate(value)} · ${value}`;
+}
+function saveSets() {
+  storage.set("wardmd:read", [...state.read]);
+  storage.set("wardmd:fav", [...state.favorites]);
+}
+function updateReadCount() {
+  const count = state.read.size;
+  $("#read-count").textContent = count;
+  $("#mobile-read-count").textContent = count;
+  $("#summarize-button").disabled = count === 0 || state.loading || !state.status?.ai_configured;
+  $("#mobile-summarize").disabled = count === 0 || state.loading || !state.status?.ai_configured;
+  $("#summarize-button").textContent = count ? `Сформировать саммари (${count})` : "Сформировать саммари";
+  $("#mobile-digest").hidden = count === 0;
+}
+function setRead(id, value) {
+  if (value) state.read.add(id); else state.read.delete(id);
+  saveSets();
+  const article = $(`article[data-id="${id}"]`);
+  article?.classList.toggle("read", value);
+  const checkbox = article?.querySelector(".read-toggle input");
+  if (checkbox) checkbox.checked = value;
+  updateReadCount();
+}
+function toggleFavorite(id, button) {
+  if (state.favorites.has(id)) state.favorites.delete(id); else state.favorites.add(id);
+  saveSets();
+  button.classList.toggle("active", state.favorites.has(id));
+  button.setAttribute("aria-pressed", String(state.favorites.has(id)));
+  if (state.favoritesOnly) loadArticles();
+}
+function articleElement(article) {
+  const node = document.createElement("article");
+  node.className = `article${state.read.has(article.id) ? " read" : ""}`;
+  node.dataset.id = article.id;
+  const top = document.createElement("div"); top.className = "article-top";
+  const kind = document.createElement("span");
+  kind.className = `content-kind ${article.content_type}`;
+  kind.textContent = article.content_type === "ux" ? "Опыт / UX" : "Индустрия / железо";
+  const source = document.createElement("span"); source.textContent = article.source;
+  const date = document.createElement("time"); date.className = "article-date"; date.dateTime = article.published_at; date.textContent = formatDate(article.published_at);
+  top.append(kind, source, date);
+  const title = document.createElement("h2");
+  const titleLink = document.createElement("a"); titleLink.href = article.url; titleLink.target = "_blank"; titleLink.rel = "noopener"; titleLink.textContent = article.title;
+  titleLink.addEventListener("click", () => setRead(article.id, true));
+  title.append(titleLink);
+  const summary = document.createElement("p"); summary.className = "article-summary"; summary.textContent = article.summary || "Анонс не предоставлен источником.";
+  const tags = document.createElement("div"); tags.className = "article-tags";
+  article.tags.forEach((tag) => { const item = document.createElement("span"); item.textContent = `#${tag}`; tags.append(item); });
+  if (state.read.has(article.id)) { const badge = document.createElement("span"); badge.className = "read-badge"; badge.textContent = "ПРОЧИТАНО"; tags.append(badge); }
+  const actions = document.createElement("div"); actions.className = "article-actions";
+  const original = document.createElement("a"); original.className = "button"; original.href = article.url; original.target = "_blank"; original.rel = "noopener"; original.textContent = "Оригинал ↗";
+  original.addEventListener("click", () => setRead(article.id, true));
+  const favorite = document.createElement("button"); favorite.type = "button"; favorite.className = `button favorite-button${state.favorites.has(article.id) ? " active" : ""}`;
+  favorite.textContent = state.favorites.has(article.id) ? "★ В избранном" : "☆ В избранное";
+  favorite.setAttribute("aria-pressed", String(state.favorites.has(article.id)));
+  favorite.addEventListener("click", () => { toggleFavorite(article.id, favorite); favorite.textContent = state.favorites.has(article.id) ? "★ В избранном" : "☆ В избранное"; });
+  const readLabel = document.createElement("label"); readLabel.className = "read-toggle";
+  const checkbox = document.createElement("input"); checkbox.type = "checkbox"; checkbox.checked = state.read.has(article.id);
+  checkbox.addEventListener("change", () => setRead(article.id, checkbox.checked));
+  const readText = document.createElement("span"); readText.textContent = "Прочитано";
+  readLabel.append(checkbox, readText);
+  actions.append(original, favorite, readLabel);
+  node.append(top, title, summary, tags, actions);
+  return node;
+}
+function renderArticles() {
+  const container = $("#articles"); container.replaceChildren();
+  state.articles.forEach((article) => container.append(articleElement(article)));
+  $("#empty-state").hidden = state.articles.length !== 0;
+  $("#feed-count").textContent = `${state.total} материалов`;
+  const pages = Math.max(1, Math.ceil(state.total / state.pageSize));
+  $("#page-label").textContent = `Страница ${state.page} из ${pages}`;
+  $("#prev-page").disabled = state.page <= 1 || state.loading;
+  $("#next-page").disabled = state.page >= pages || state.loading;
+}
+function renderLoading() {
+  const container = $("#articles"); container.replaceChildren();
+  for (let i = 0; i < 5; i += 1) {
+    const item = document.createElement("div"); item.className = "article";
+    const line = document.createElement("p"); line.textContent = "Загружаем материалы…"; line.style.color = "var(--muted)";
+    item.append(line); container.append(item);
+  }
+}
+function queryString() {
+  const params = new URLSearchParams({ period: state.period, content_type: state.type, tag: state.tag, q: state.q, page: state.page });
+  if (state.period === "month" && state.month) params.set("month", state.month);
+  if (state.favoritesOnly) params.set("favorite_ids", [...state.favorites].join(","));
+  return params;
+}
+async function loadArticles() {
+  if (state.favoritesOnly && state.favorites.size === 0) {
+    state.articles = []; state.total = 0; renderArticles(); return;
+  }
+  state.loading = true; renderLoading(); updateReadCount();
+  try {
+    const data = await api(`/api/articles?${queryString()}`);
+    state.articles = data.items; state.total = data.total; state.page = data.page;
+    renderArticles();
+  } catch (error) {
+    state.articles = []; state.total = 0; renderArticles(); showToast(error.message, true);
+  } finally { state.loading = false; updateReadCount(); }
+}
+function updateActiveFilter() {
+  const parts = [];
+  if (state.q) parts.push(`Поиск: ${state.q}`);
+  if (state.tag) parts.push(`#${state.tag}`);
+  if (state.favoritesOnly) parts.push("Только избранное");
+  const node = $("#active-filter"); node.hidden = parts.length === 0; node.textContent = parts.join(" · ");
+}
+function resetFilters() {
+  state.period = "year"; state.month = ""; state.type = "all"; state.tag = ""; state.q = ""; state.page = 1; state.favoritesOnly = false;
+  $("#search-input").value = ""; $("#month-input").value = ""; $("#month-input").hidden = true; $("#favorites-only").checked = false;
+  $$("#period-filter button").forEach((button) => button.classList.toggle("active", button.dataset.period === "year"));
+  $$("#type-filter button").forEach((button) => button.classList.toggle("active", button.dataset.type === "all"));
+  $$("#tag-filter button").forEach((button) => button.classList.toggle("active", button.dataset.tag === ""));
+  updateActiveFilter(); loadArticles();
+}
+async function loadStatus() {
+  try {
+    const data = await api("/api/status"); state.status = data;
+    $("#total-count").textContent = data.articles;
+    $("#today-count").textContent = data.today;
+    $("#live-label").textContent = data.running ? "СБОР ДАННЫХ" : "БАЗА АКТУАЛЬНА";
+    $(".live-badge").classList.toggle("busy", data.running);
+    const last = data.last_run;
+    $("#update-line").textContent = data.running
+      ? `Идёт ${data.running_mode === "backfill" ? "первичный архивный сбор" : "обновление"} · новые материалы появятся автоматически`
+      : last ? `Последнее обновление: ${formatDate(last.finished_at || last.started_at)} · ${last.message}` : "База готова к первому сбору";
+    $("#refresh-button").disabled = data.running;
+    $("#ai-warning").hidden = data.ai_configured;
+    $("#telegram-label").textContent = !data.telegram.configured ? "Токен не настроен" : data.telegram.chat_ready ? "Дайджесты будут приходить в чат" : "Нажмите Start в боте";
+    $("#bot-link").href = data.telegram.bot_url;
+    $("#source-total").textContent = `${data.sources.length} активных`;
+    const sources = $("#source-list"); sources.replaceChildren();
+    data.sources.forEach((source) => {
+      const row = document.createElement("div"); row.className = "source-row";
+      const name = document.createElement("span"); name.textContent = source.source;
+      const count = document.createElement("b"); count.textContent = source.count;
+      row.append(name, count); sources.append(row);
+    });
+    if (!data.sources.length) { const empty = document.createElement("p"); empty.textContent = "Источники появятся после первого сбора."; empty.className = "source-row"; sources.append(empty); }
+    updateReadCount();
+    if (data.running) setTimeout(() => { loadStatus(); loadArticles(); }, 15000);
+  } catch (error) { $("#update-line").textContent = error.message; }
+}
+async function refresh() {
+  $("#refresh-button").disabled = true;
+  try { const data = await api("/api/refresh", { method: "POST", body: "{}" }); showToast(data.mode === "backfill" ? "Запущен архивный сбор" : "Запущено обновление"); await loadStatus(); }
+  catch (error) { showToast(error.message, true); $("#refresh-button").disabled = false; }
+}
+function openSummary() {
+  $("#summary-dialog").showModal();
+  $("#markdown-output").textContent = "";
+  $("#summary-status").textContent = "";
+  $("#summary-loading").hidden = false;
+  $("#copy-summary").disabled = true; $("#send-summary").disabled = true;
+  summarize();
+}
+async function summarize() {
+  state.loading = true; updateReadCount();
+  try {
+    const data = await api("/api/summarize", { method: "POST", body: JSON.stringify({ ids: [...state.read].slice(0, 30), send_telegram: true }) });
+    state.summary = data.markdown;
+    $("#markdown-output").textContent = data.markdown;
+    $("#summary-status").textContent = data.telegram.sent ? `Отправлено в Telegram · ${data.articles} материалов` : data.telegram.error || `${data.articles} материалов`;
+    $("#copy-summary").disabled = false; $("#send-summary").disabled = false;
+  } catch (error) {
+    $("#markdown-output").textContent = `Не удалось сформировать дайджест.\n\n${error.message}`;
+    $("#summary-status").textContent = "Ошибка";
+  } finally {
+    state.loading = false; $("#summary-loading").hidden = true; updateReadCount();
+  }
+}
+async function copySummary() {
+  if (!state.summary) return;
+  try { await navigator.clipboard.writeText(state.summary); }
+  catch {
+    const area = document.createElement("textarea"); area.value = state.summary; document.body.append(area); area.select(); document.execCommand("copy"); area.remove();
+  }
+  $("#summary-status").textContent = "Markdown скопирован";
+}
+async function sendSummary() {
+  if (!state.summary) return;
+  $("#send-summary").disabled = true;
+  try { await api("/api/telegram/send", { method: "POST", body: JSON.stringify({ markdown: state.summary }) }); $("#summary-status").textContent = "Отправлено в Telegram"; }
+  catch (error) { $("#summary-status").textContent = error.message; showToast(error.message, true); }
+  finally { $("#send-summary").disabled = false; }
+}
+
+$("#period-filter").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-period]"); if (!button) return;
+  state.period = button.dataset.period; state.page = 1;
+  $$("#period-filter button").forEach((item) => item.classList.toggle("active", item === button));
+  $("#month-input").hidden = state.period !== "month";
+  if (state.period === "month" && !state.month) { const now = new Date(); state.month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`; $("#month-input").value = state.month; }
+  loadArticles();
+});
+$("#month-input").addEventListener("change", (event) => { state.month = event.target.value; state.page = 1; if (state.month) loadArticles(); });
+$("#type-filter").addEventListener("click", (event) => { const button = event.target.closest("button[data-type]"); if (!button) return; state.type = button.dataset.type; state.page = 1; $$("#type-filter button").forEach((item) => item.classList.toggle("active", item === button)); loadArticles(); });
+$("#tag-filter").addEventListener("click", (event) => { const button = event.target.closest("button[data-tag]"); if (!button) return; state.tag = button.dataset.tag; state.page = 1; $$("#tag-filter button").forEach((item) => item.classList.toggle("active", item === button)); updateActiveFilter(); loadArticles(); });
+$("#search-input").addEventListener("input", (event) => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.q = event.target.value.trim(); state.page = 1; updateActiveFilter(); loadArticles(); }, 350); });
+$("#favorites-only").addEventListener("change", (event) => { state.favoritesOnly = event.target.checked; state.page = 1; updateActiveFilter(); loadArticles(); });
+$("#reset-filters").addEventListener("click", resetFilters); $("#empty-reset").addEventListener("click", resetFilters);
+$("#filter-toggle").addEventListener("click", () => { const collapsed = $(".filters").classList.toggle("collapsed"); $("#filter-toggle").textContent = collapsed ? "Показать" : "Скрыть"; $("#filter-toggle").setAttribute("aria-expanded", String(!collapsed)); });
+$("#prev-page").addEventListener("click", () => { if (state.page > 1) { state.page -= 1; loadArticles(); window.scrollTo({ top: 0, behavior: "smooth" }); } });
+$("#next-page").addEventListener("click", () => { if (state.page * state.pageSize < state.total) { state.page += 1; loadArticles(); window.scrollTo({ top: 0, behavior: "smooth" }); } });
+$("#refresh-button").addEventListener("click", refresh); $("#summarize-button").addEventListener("click", openSummary); $("#mobile-summarize").addEventListener("click", openSummary);
+$("#copy-summary").addEventListener("click", copySummary); $("#send-summary").addEventListener("click", sendSummary);
+$("#close-summary").addEventListener("click", () => $("#summary-dialog").close());
+$("#summary-dialog").addEventListener("click", (event) => { if (event.target === $("#summary-dialog")) $("#summary-dialog").close(); });
+
+updateReadCount();
+Promise.all([loadStatus(), loadArticles()]);
