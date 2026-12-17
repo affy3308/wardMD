@@ -6,4 +6,5 @@ feedparser>=6.0,<7
 APScheduler>=3.10,<4
 openai>=1.50,<2
 python-dotenv>=1.0,<2
+python-multipart>=0.0.9,<1
 pydantic>=2.9,<3

@@ -24,6 +24,7 @@ if [[ ! -x "$DEST/.venv/bin/python" ]]; then
 fi
 "$DEST/.venv/bin/python" -m pip install --disable-pip-version-check -q -r "$SRC/requirements.txt"
 "$DEST/.venv/bin/python" -m compileall -q "$SRC/app" "$SRC/run.py"
+PYTHONPATH="$SRC" "$DEST/.venv/bin/python" -c "import app.main"
 
 for path in app static deploy tests run.py requirements.txt index.html .env.example; do
   if [[ -e "$DEST/$path" ]]; then cp -a "$DEST/$path" "$BACKUP/"; fi
