@@ -38,11 +38,17 @@ class Database:
                     content_text TEXT NOT NULL DEFAULT '',
                     content_type TEXT NOT NULL CHECK(content_type IN ('industry', 'ux')),
                     tags_json TEXT NOT NULL DEFAULT '[]',
+                    country TEXT NOT NULL DEFAULT 'RU',
+                    language TEXT NOT NULL DEFAULT 'ru',
+                    scope TEXT NOT NULL DEFAULT 'russia',
+                    title_ru TEXT NOT NULL DEFAULT '',
+                    summary_ru TEXT NOT NULL DEFAULT '',
+                    content_text_ru TEXT NOT NULL DEFAULT '',
+                    translation_status TEXT NOT NULL DEFAULT 'not_required',
+                    translation_error TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
-                CREATE INDEX IF NOT EXISTS idx_articles_published ON articles(published_at DESC);
-                CREATE INDEX IF NOT EXISTS idx_articles_type ON articles(content_type, published_at DESC);
                 CREATE TABLE IF NOT EXISTS fetch_runs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     mode TEXT NOT NULL,
@@ -57,6 +63,28 @@ class Database:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+                """
+            )
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(articles)")}
+            additions = {
+                "country": "TEXT NOT NULL DEFAULT 'RU'",
+                "language": "TEXT NOT NULL DEFAULT 'ru'",
+                "scope": "TEXT NOT NULL DEFAULT 'russia'",
+                "title_ru": "TEXT NOT NULL DEFAULT ''",
+                "summary_ru": "TEXT NOT NULL DEFAULT ''",
+                "content_text_ru": "TEXT NOT NULL DEFAULT ''",
+                "translation_status": "TEXT NOT NULL DEFAULT 'not_required'",
+                "translation_error": "TEXT NOT NULL DEFAULT ''",
+            }
+            for name, definition in additions.items():
+                if name not in columns:
+                    connection.execute(f"ALTER TABLE articles ADD COLUMN {name} {definition}")
+            connection.executescript(
+                """
+                CREATE INDEX IF NOT EXISTS idx_articles_published ON articles(published_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_articles_type ON articles(content_type, published_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_articles_scope ON articles(scope, published_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_articles_translation ON articles(translation_status, updated_at);
                 """
             )
 
@@ -78,26 +106,42 @@ class Database:
                 key = title_key(article["title"])
                 if not key:
                     continue
+                scope = article.get("scope") or ("russia" if article.get("country", "RU") == "RU" else "international")
+                language = article.get("language", "ru")
+                status = article.get("translation_status") or ("not_required" if language == "ru" else "pending")
                 cursor = connection.execute(
                     """
-                    INSERT INTO articles(url, title, title_key, source, published_at, summary, content_text,
-                                         content_type, tags_json, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO articles(
+                        url, title, title_key, source, published_at, summary, content_text,
+                        content_type, tags_json, country, language, scope, title_ru, summary_ru,
+                        content_text_ru, translation_status, translation_error, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT DO NOTHING
                     """,
                     (
-                        article["url"], article["title"].strip(), key, article["source"],
-                        article["published_at"], article.get("summary", ""), article.get("content_text", ""),
-                        article["content_type"], json.dumps(article.get("tags", []), ensure_ascii=False), now, now,
+                        article["url"], article["title"].strip(), key, article["source"], article["published_at"],
+                        article.get("summary", ""), article.get("content_text", ""), article["content_type"],
+                        json.dumps(article.get("tags", []), ensure_ascii=False), article.get("country", "RU"),
+                        language, scope, article.get("title_ru", ""), article.get("summary_ru", ""),
+                        article.get("content_text_ru", ""), status, article.get("translation_error", ""), now, now,
                     ),
                 )
                 inserted += max(cursor.rowcount, 0)
                 if cursor.rowcount == 0:
                     connection.execute(
-                        """UPDATE articles SET summary=?, content_text=CASE WHEN length(?) > length(content_text) THEN ? ELSE content_text END,
-                           content_type=?, tags_json=?, updated_at=? WHERE url=? OR title_key=?""",
-                        (article.get("summary", ""), article.get("content_text", ""), article.get("content_text", ""),
-                         article["content_type"], json.dumps(article.get("tags", []), ensure_ascii=False), now, article["url"], key),
+                        """
+                        UPDATE articles SET source=?, published_at=?, summary=?, country=?, language=?, scope=?,
+                            content_text=CASE WHEN length(?) > length(content_text) THEN ? ELSE content_text END,
+                            content_type=?, tags_json=?, updated_at=?
+                        WHERE url=? OR title_key=?
+                        """,
+                        (
+                            article["source"], article["published_at"], article.get("summary", ""),
+                            article.get("country", "RU"), language, scope, article.get("content_text", ""),
+                            article.get("content_text", ""), article["content_type"],
+                            json.dumps(article.get("tags", []), ensure_ascii=False), now, article["url"], key,
+                        ),
                     )
             connection.commit()
         return len(articles), inserted
@@ -105,6 +149,9 @@ class Database:
     def list_articles(self, filters: dict) -> dict:
         clauses = ["1=1"]
         params: list = []
+        if filters.get("scope") in {"russia", "international"}:
+            clauses.append("scope = ?")
+            params.append(filters["scope"])
         if filters.get("from_date"):
             clauses.append("published_at >= ?")
             params.append(filters["from_date"])
@@ -118,9 +165,9 @@ class Database:
             clauses.append("EXISTS (SELECT 1 FROM json_each(articles.tags_json) WHERE json_each.value = ?)")
             params.append(filters["tag"])
         if filters.get("q"):
-            clauses.append("(title LIKE ? OR summary LIKE ? OR content_text LIKE ?)")
+            clauses.append("(title LIKE ? OR summary LIKE ? OR content_text LIKE ? OR title_ru LIKE ? OR summary_ru LIKE ? OR content_text_ru LIKE ?)")
             query = f"%{filters['q'].strip()}%"
-            params.extend((query, query, query))
+            params.extend((query, query, query, query, query, query))
         if filters.get("ids") is not None:
             ids = filters["ids"]
             if not ids:
@@ -134,7 +181,8 @@ class Database:
         with self.connect() as connection:
             total = connection.execute(f"SELECT COUNT(*) FROM articles WHERE {where}", params).fetchone()[0]
             rows = connection.execute(
-                f"""SELECT id, url, title, source, published_at, summary, content_type, tags_json
+                f"""SELECT id, url, title, title_ru, source, published_at, summary, summary_ru,
+                           content_type, tags_json, country, language, scope, translation_status
                     FROM articles WHERE {where}
                     ORDER BY published_at DESC, id DESC LIMIT ? OFFSET ?""",
                 (*params, page_size, (page - 1) * page_size),
@@ -151,17 +199,47 @@ class Database:
             ).fetchall()
         return [self._article(row) for row in rows]
 
+    def pending_translations(self, limit: int = 20) -> list[dict]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                """SELECT * FROM articles
+                   WHERE scope='international' AND language<>'ru' AND translation_status IN ('pending', 'failed')
+                   ORDER BY CASE translation_status WHEN 'pending' THEN 0 ELSE 1 END, updated_at, id
+                   LIMIT ?""",
+                (max(1, min(100, limit)),),
+            ).fetchall()
+        return [self._article(row) for row in rows]
+
+    def save_translation(self, article_id: int, title_ru: str, summary_ru: str, content_text_ru: str) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """UPDATE articles SET title_ru=?, summary_ru=?, content_text_ru=?,
+                   translation_status='translated', translation_error='', updated_at=? WHERE id=?""",
+                (title_ru.strip(), summary_ru.strip(), content_text_ru.strip(), utc_now(), article_id),
+            )
+
+    def fail_translation(self, article_id: int, error: str) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE articles SET translation_status='failed', translation_error=?, updated_at=? WHERE id=?",
+                (error[:1000], utc_now(), article_id),
+            )
+
     def stats(self) -> dict:
         with self.connect() as connection:
             total = connection.execute("SELECT COUNT(*) FROM articles").fetchone()[0]
             today = connection.execute("SELECT COUNT(*) FROM articles WHERE date(published_at)=date('now')").fetchone()[0]
-            sources = connection.execute("SELECT source, COUNT(*) AS count FROM articles GROUP BY source ORDER BY count DESC").fetchall()
-            last = connection.execute(
-                "SELECT * FROM fetch_runs ORDER BY id DESC LIMIT 1"
-            ).fetchone()
+            scopes = connection.execute("SELECT scope, COUNT(*) AS count FROM articles GROUP BY scope").fetchall()
+            translations = connection.execute("SELECT translation_status, COUNT(*) AS count FROM articles GROUP BY translation_status").fetchall()
+            sources = connection.execute("SELECT source, scope, COUNT(*) AS count FROM articles GROUP BY source, scope ORDER BY count DESC").fetchall()
+            last = connection.execute("SELECT * FROM fetch_runs ORDER BY id DESC LIMIT 1").fetchone()
+        scope_counts = {row["scope"]: row["count"] for row in scopes}
         return {
             "articles": total,
             "today": today,
+            "russia": scope_counts.get("russia", 0),
+            "international": scope_counts.get("international", 0),
+            "translations": {row["translation_status"]: row["count"] for row in translations},
             "sources": [dict(row) for row in sources],
             "last_run": dict(last) if last else None,
         }

@@ -16,9 +16,11 @@ from pydantic import BaseModel, Field
 
 from app import config
 from app.db import Database
+from app.keywords import SOURCES
 from app.parser import NewsParser
 from app.summarizer import SummaryUnavailable, summarize_articles
 from app.telegram import TelegramError, TelegramSender
+from app.translator import ArticleTranslator
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("wardmd")
@@ -27,6 +29,7 @@ STATIC_DIR = BASE_DIR / "static"
 
 db = Database(config.DATABASE_PATH)
 parser = NewsParser(db)
+translator = ArticleTranslator(db)
 telegram = TelegramSender(db)
 scheduler = AsyncIOScheduler(timezone="UTC")
 parse_lock = asyncio.Lock()
@@ -76,8 +79,17 @@ async def run_parser(mode: str) -> None:
         try:
             articles = await parser.collect(backfill=mode == "backfill")
             found, inserted = await asyncio.to_thread(db.save_articles, articles)
-            await asyncio.to_thread(db.finish_run, run_id, "success", found, inserted, f"Собрано {found}, новых {inserted}")
-            logger.info("Parser finished mode=%s found=%s inserted=%s", mode, found, inserted)
+            translator.db = db
+            translated = 0
+            try:
+                translated = await translator.translate_pending()
+            except Exception:
+                logger.exception("Translation stage failed; collected articles are preserved")
+            message = f"Собрано {found}, новых {inserted}"
+            if translated:
+                message += f", переведено {translated}"
+            await asyncio.to_thread(db.finish_run, run_id, "success", found, inserted, message)
+            logger.info("Parser finished mode=%s found=%s inserted=%s translated=%s", mode, found, inserted, translated)
         except Exception as exc:
             logger.exception("Parser failed")
             await asyncio.to_thread(db.finish_run, run_id, "error", 0, 0, str(exc))
@@ -102,6 +114,7 @@ async def lifespan(_: FastAPI):
     for task in list(background_tasks):
         task.cancel()
     await parser.close()
+    await translator.close()
 
 
 app = FastAPI(title="WardMD — PropTech радар", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -179,6 +192,12 @@ async def api_status():
         "running_mode": parser_state["mode"],
         "archive_start": config.ARCHIVE_START.isoformat(),
         "ai_configured": bool(config.MOONSHOT_API_KEY),
+        "proxy_configured": bool(config.PARSER_PROXY_URLS),
+        "proxy_channels": len(config.PARSER_PROXY_URLS),
+        "configured_sources": {
+            "russia": sum(item["scope"] == "russia" for item in SOURCES),
+            "international": sum(item["scope"] == "international" for item in SOURCES),
+        },
         "telegram": await telegram.status(),
         "site_url": config.WARDMD_URL,
     }
@@ -187,6 +206,7 @@ async def api_status():
 @app.get("/api/articles", dependencies=[Depends(require_user)])
 async def api_articles(
     period: str = "year",
+    scope: str = "russia",
     month: str | None = None,
     content_type: str = "all",
     tag: str = "",
@@ -194,6 +214,8 @@ async def api_articles(
     favorite_ids: str = "",
     page: int = Query(1, ge=1),
 ):
+    if scope not in {"russia", "international"}:
+        raise HTTPException(400, "Неверная география ленты")
     now = datetime.now(timezone.utc)
     from_date = config.ARCHIVE_START.isoformat()
     to_date = None
@@ -214,7 +236,7 @@ async def api_articles(
             ids = list(dict.fromkeys(int(value) for value in favorite_ids.split(",") if value.strip()))[:500]
         except ValueError as exc:
             raise HTTPException(400, "Неверный список избранного") from exc
-    result = await asyncio.to_thread(db.list_articles, {"from_date": from_date, "to_date": to_date, "content_type": content_type, "tag": tag, "q": q[:200], "page": page, "ids": ids})
+    result = await asyncio.to_thread(db.list_articles, {"from_date": from_date, "to_date": to_date, "scope": scope, "content_type": content_type, "tag": tag, "q": q[:200], "page": page, "ids": ids})
     return result
 
 
