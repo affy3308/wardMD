@@ -29,6 +29,8 @@ class ApiTests(unittest.TestCase):
         status = self.client.get("/api/status")
         self.assertEqual(status.status_code, 200)
         self.assertTrue(status.json()["public_access"])
+        self.assertGreater(status.json()["process"]["rss_mb"], 0)
+        self.assertGreaterEqual(status.json()["process"]["peak_rss_mb"], status.json()["process"]["rss_mb"])
         login = self.client.get("/login", follow_redirects=False)
         self.assertEqual(login.status_code, 303)
         self.assertEqual(login.headers["location"], "/")
@@ -90,6 +92,15 @@ class ApiTests(unittest.TestCase):
         with patch("app.main.SOURCES", [first_source, second_source]):
             second = main.source_catalog_fingerprint()
         self.assertNotEqual(first, second)
+
+    def test_rate_limit_history_is_bounded_and_expires(self):
+        now = 1000000.0
+        store = {f"refresh:192.0.2.{index}": [now - index * 0.1] for index in range(1100)}
+        store["refresh:expired"] = [now - main.ATTEMPTS_TTL_SECONDS - 1]
+        main.prune_attempts(store, now)
+        self.assertEqual(len(store), main.ATTEMPTS_MAX_KEYS)
+        self.assertNotIn("refresh:expired", store)
+        self.assertIn("refresh:192.0.2.0", store)
 
     def test_digest_uses_recent_articles_without_read_ids(self):
         main.db.save_articles([{"url": "https://habr.com/ru/post/1/", "title": "Умный дом", "source": "Хабр", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Zigbee", "content_text": "Текст", "content_type": "industry", "tags": []}])
