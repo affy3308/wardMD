@@ -250,9 +250,75 @@ async function refresh() {
   try { const data = await api("/api/refresh", { method: "POST", body: "{}" }); showToast(data.mode === "backfill" ? "Запущен архивный сбор" : "Запущено обновление"); await loadStatus(); }
   catch (error) { showToast(error.message, true); $("#refresh-button").disabled = false; }
 }
+function appendMarkdownInline(container, text) {
+  const tokenPattern = /(\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/g;
+  let cursor = 0;
+  for (const match of text.matchAll(tokenPattern)) {
+    if (match.index > cursor) container.append(document.createTextNode(text.slice(cursor, match.index)));
+    const token = match[0];
+    if (token.startsWith("**")) {
+      const strong = document.createElement("strong");
+      strong.textContent = token.slice(2, -2);
+      container.append(strong);
+    } else {
+      const linkMatch = token.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      const link = document.createElement("a");
+      link.className = "digest-link";
+      link.href = linkMatch[2];
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.textContent = linkMatch[1];
+      container.append(link);
+    }
+    cursor = match.index + token.length;
+  }
+  if (cursor < text.length) container.append(document.createTextNode(text.slice(cursor)));
+}
+function renderDigest(markdown) {
+  const fragment = document.createDocumentFragment();
+  let section = null;
+  let list = null;
+  String(markdown || "").split(/\r?\n/).forEach((rawLine) => {
+    const line = rawLine.trim();
+    if (!line) { list = null; return; }
+    const heading = line.match(/^#{1,3}\s+(.+)$/);
+    if (heading) {
+      section = document.createElement("section");
+      section.className = "digest-section";
+      const title = document.createElement("h3");
+      title.textContent = heading[1];
+      section.append(title);
+      fragment.append(section);
+      list = null;
+      return;
+    }
+    if (!section) {
+      section = document.createElement("section");
+      section.className = "digest-section";
+      fragment.append(section);
+    }
+    const bullet = line.match(/^[-*+]\s+(.+)$/);
+    if (bullet) {
+      if (!list) {
+        list = document.createElement("ul");
+        list.className = "digest-list";
+        section.append(list);
+      }
+      const item = document.createElement("li");
+      appendMarkdownInline(item, bullet[1]);
+      list.append(item);
+      return;
+    }
+    list = null;
+    const paragraph = document.createElement("p");
+    appendMarkdownInline(paragraph, line);
+    section.append(paragraph);
+  });
+  return fragment;
+}
 function showSummary(data) {
   state.summary = data.markdown;
-  $("#markdown-output").textContent = data.markdown;
+  $("#markdown-output").replaceChildren(renderDigest(data.markdown));
   const generated = data.generated_at ? ` · ${formatDate(data.generated_at)}` : "";
   $("#summary-status").textContent = `${data.articles} материалов${generated}`;
   $("#copy-summary").disabled = false;
@@ -260,7 +326,7 @@ function showSummary(data) {
 }
 async function openSummary() {
   $("#summary-dialog").showModal();
-  $("#markdown-output").textContent = "";
+  $("#markdown-output").replaceChildren();
   $("#summary-status").textContent = "";
   $("#summary-loading").hidden = false;
   $("#copy-summary").disabled = true; $("#send-summary").disabled = true;
@@ -273,7 +339,10 @@ async function openSummary() {
       showSummary(await api("/api/summarize", { method: "POST", body: JSON.stringify({ send_telegram: false }) }));
     }
   } catch (error) {
-    $("#markdown-output").textContent = `Не удалось открыть дайджест.\n\n${error.message}`;
+    const message = document.createElement("p");
+    message.className = "digest-error";
+    message.textContent = `Не удалось открыть дайджест. ${error.message}`;
+    $("#markdown-output").replaceChildren(message);
     $("#summary-status").textContent = "Ошибка";
   } finally {
     state.loading = false; $("#summary-loading").hidden = true; updateReadCount();

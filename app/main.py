@@ -43,6 +43,7 @@ login_attempts: dict[str, list[float]] = {}
 action_attempts: dict[str, list[float]] = {}
 ATTEMPTS_TTL_SECONDS = 600
 ATTEMPTS_MAX_KEYS = 1024
+DIGEST_FORMAT_VERSION = "2"
 
 
 def prune_attempts(store: dict[str, list[float]], now: float) -> None:
@@ -168,6 +169,7 @@ async def generate_digest(
             await asyncio.to_thread(db.set_setting, "last_digest_markdown", markdown)
             await asyncio.to_thread(db.set_setting, "last_digest_at", generated_at)
             await asyncio.to_thread(db.set_setting, "last_digest_articles", str(len(articles)))
+            await asyncio.to_thread(db.set_setting, "last_digest_format", DIGEST_FORMAT_VERSION)
             await asyncio.to_thread(db.set_setting, "last_digest_error", "")
         telegram_result = {"sent": False, "messages": 0, "error": ""}
         if send_telegram:
@@ -210,13 +212,17 @@ async def run_parser(mode: str) -> None:
             message = f"Собрано {found}, новых {inserted}"
             if translated:
                 message += f", переведено {translated}"
-            if inserted > 0:
+            digest_stale = await asyncio.to_thread(
+                db.get_setting, "last_digest_format"
+            ) != DIGEST_FORMAT_VERSION
+            if inserted > 0 or digest_stale:
                 try:
                     digest = await generate_digest(send_telegram=False)
-                    delivery = await telegram.send_automatic_digests()
                     message += f", дайджест из {digest['articles']} материалов готов"
-                    if delivery["chats"]:
-                        message += f", отправлен в {delivery['chats']} чатов Telegram"
+                    if inserted > 0:
+                        delivery = await telegram.send_automatic_digests()
+                        if delivery["chats"]:
+                            message += f", отправлен в {delivery['chats']} чатов Telegram"
                 except Exception as exc:
                     safe_error = config.safe_ai_error(exc)
                     await asyncio.to_thread(db.set_setting, "last_digest_error", safe_error[:1000])
@@ -236,7 +242,10 @@ async def resume_ai_work() -> None:
     try:
         translated = await translator.translate_pending()
         has_digest = bool(await asyncio.to_thread(db.get_setting, "last_digest_markdown"))
-        if translated > 0 or not has_digest:
+        digest_stale = await asyncio.to_thread(
+            db.get_setting, "last_digest_format"
+        ) != DIGEST_FORMAT_VERSION
+        if translated > 0 or not has_digest or digest_stale:
             await generate_digest(send_telegram=False)
     except Exception as exc:
         safe_error = config.safe_ai_error(exc)

@@ -125,11 +125,25 @@ h1,h2,p{margin-top:0}
 
 .mobile-digest{display:none;position:fixed;z-index:30;left:12px;right:12px;bottom:max(12px,env(safe-area-inset-bottom));align-items:center;justify-content:space-between;padding:10px 12px;background:var(--base-2);border:1px solid var(--cyan);box-shadow:0 12px 30px oklch(0 0 0/.4)}
 .mobile-digest span{font:500 13px var(--font-mono)}
-.summary-dialog{width:min(900px,calc(100% - 32px));max-height:88dvh;padding:0;border:1px solid var(--line);background:var(--base-1);color:var(--text);box-shadow:0 24px 80px oklch(0 0 0/.65)}
+.summary-dialog{width:min(900px,calc(100% - 32px));max-height:88dvh;padding:0;border:1px solid var(--line);background:var(--base-1);color:var(--text);box-shadow:0 24px 80px oklch(0 0 0/.65);overflow:hidden}
+.summary-dialog[open]{display:flex;flex-direction:column}
+.summary-dialog .dialog-header,.summary-dialog .dialog-actions,.summary-dialog .sources-toolbar{flex:none}
 .summary-dialog::backdrop{background:oklch(0.06 0.02 255/.85);backdrop-filter:blur(4px)}
 .dialog-header{position:sticky;top:0;z-index:2;display:flex;align-items:start;justify-content:space-between;padding:22px 24px;background:var(--base-1);border-bottom:1px solid var(--line)}
 .dialog-header h2{margin:0;font-size:24px}
-.markdown-output{min-height:180px;margin:0;padding:26px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:var(--text);font:15px/1.7 var(--font-body)}
+.markdown-output{flex:1 1 auto;min-height:0;margin:0;padding:24px 26px;overflow-y:auto;overflow-wrap:anywhere;color:var(--text);font:16px/1.6 var(--font-body);scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.digest-section+ .digest-section{margin-top:24px;padding-top:22px;border-top:1px solid var(--line)}
+.digest-section h3{margin:0 0 14px;color:var(--cyan);font:500 12px/1.4 var(--font-mono);letter-spacing:1px;text-transform:uppercase}
+.digest-section p{margin:0;color:var(--text)}
+.digest-list{display:flex;flex-direction:column;gap:0;margin:0;padding:0;list-style:none}
+.digest-list li{position:relative;padding:0 0 16px 18px;margin:0 0 16px;border-bottom:1px solid var(--line);color:var(--muted)}
+.digest-list li:last-child{margin-bottom:0;padding-bottom:0;border-bottom:0}
+.digest-list li:before{content:"";position:absolute;left:0;top:.7em;width:5px;height:5px;background:var(--cyan)}
+.digest-list strong{color:var(--text);font-weight:600}
+.digest-link{color:var(--cyan);text-decoration:underline;text-decoration-color:oklch(0.79 0.14 210/.45);text-underline-offset:3px}
+.digest-link:after{content:" ↗";white-space:nowrap}
+.digest-link:hover{color:var(--text);text-decoration-color:var(--text)}
+.digest-error{margin:0;color:var(--red)!important}
 .dialog-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px;padding:16px 24px;border-top:1px solid var(--line)}
 .dialog-actions>span{flex:1;color:var(--muted);font-size:12px}
 .summary-loading{display:flex;align-items:center;gap:14px;padding:32px 26px;color:var(--muted)}
@@ -139,7 +153,7 @@ h1,h2,p{margin-top:0}
 .sources-toolbar{display:flex;align-items:center;gap:16px;padding:18px 24px;border-bottom:1px solid var(--line)}
 .sources-toolbar .search-field{flex:1;min-width:0}
 .sources-toolbar>span{flex:none;color:var(--muted);font:400 12px var(--font-mono);font-variant-numeric:tabular-nums}
-.sources-catalog{max-height:58dvh;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.sources-catalog{flex:1 1 auto;min-height:0;max-height:58dvh;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .source-catalog-row{display:flex;align-items:center;justify-content:space-between;gap:20px;min-height:72px;padding:14px 24px;border-bottom:1px solid var(--line);color:var(--text);text-decoration:none;transition:background-color .18s ease,color .18s ease}
 .source-catalog-row:hover{background:var(--base-2)}
 .source-catalog-main{min-width:0}
@@ -217,7 +231,7 @@ h1,h2,p{margin-top:0}
 .dialog-header,.dialog-actions{padding:16px}
 .dialog-actions .button{width:100%}
 .dialog-actions>span{width:100%;flex:auto}
-.markdown-output{padding:18px;font-size:14px}
+.markdown-output{padding:18px;font-size:16px}
 .sources-toolbar{align-items:stretch;flex-direction:column;padding:14px 16px;gap:8px}
 .source-catalog-row{align-items:flex-start;flex-direction:column;gap:8px;padding:14px 16px}
 .source-catalog-row>b{font-size:12px}
