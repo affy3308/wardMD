@@ -106,8 +106,13 @@ for key, value in updates.items():
 path.write_text("\n".join(lines) + "\n")
 PY
 
+MODEL_WAS_READY=0
+if [[ -s "$DEST/data/translation-model/sentencepiece.model" && -s "$DEST/data/translation-model/model/model.bin" && -s "$DEST/data/translation-model/model/config.json" && -s "$DEST/data/translation-model/model/shared_vocabulary.json" ]]; then
+  MODEL_WAS_READY=1
+fi
 "$DEST/.venv/bin/python" "$SRC/deploy/install_translation_model.py" "$DEST/data/translation-model"
-PYTHONPATH="$SRC" "$DEST/.venv/bin/python" - "$DEST/data/translation-model" <<'PY'
+if [[ "$MODEL_WAS_READY" != 1 ]]; then
+  PYTHONPATH="$SRC" "$DEST/.venv/bin/python" - "$DEST/data/translation-model" <<'PY'
 import sys
 from pathlib import Path
 from app.translator import LocalEnglishRussianTranslator
@@ -117,6 +122,7 @@ if not translated or translated == "Smart buildings and connected homes":
     raise RuntimeError("Local translation model self-check failed")
 print("WARDMD_TRANSLATION_MODEL_OK")
 PY
+fi
 
 for path in app static deploy tests; do
   mkdir -p "$DEST/$path"
