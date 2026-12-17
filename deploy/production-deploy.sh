@@ -42,6 +42,7 @@ fi
 if [[ ! -f "$ENV_FILE" ]]; then
   GENERATED_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
   cat > "$ENV_FILE" <<EOF
+PUBLIC_ACCESS=1
 APP_PASSWORD=$GENERATED_PASSWORD
 SESSION_SECRET=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
 COOKIE_SECURE=1
@@ -72,7 +73,7 @@ import os
 from pathlib import Path
 path = Path(os.environ["ENV_FILE"])
 lines = path.read_text().splitlines()
-updates = {"COOKIE_SECURE": "1", "WARDMD_URL": "https://wardmd.ru"}
+updates = {"PUBLIC_ACCESS": "1", "COOKIE_SECURE": "1", "WARDMD_URL": "https://wardmd.ru"}
 for key in ("WARDMD_APP_PASSWORD", "TELEGRAM_BOT_TOKEN", "MOONSHOT_API_KEY", "PARSER_PROXY_URLS", "PARSER_DPI_PROXY_URL"):
     if os.environ.get(key):
         updates["APP_PASSWORD" if key == "WARDMD_APP_PASSWORD" else key] = os.environ[key]
@@ -159,7 +160,7 @@ systemctl is-active wardmd
 curl -fsS http://127.0.0.1:8001/healthz
 printf '\nBACKUP_DIR=%s\n' "$BACKUP"
 if getent ahostsv4 wardmd.ru >/dev/null 2>&1; then
-  curl -k -sS -o /dev/null -w 'WARDMD_HTTPS=%{http_code}\n' --max-time 15 https://wardmd.ru/login || true
+  curl -k -sS -o /dev/null -w 'WARDMD_HTTPS=%{http_code}\n' --max-time 15 https://wardmd.ru/ || true
 else
   printf 'DNS_PENDING=wardmd.ru needs an A record pointing to 161.104.30.173\n'
 fi
