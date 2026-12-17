@@ -28,6 +28,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logger = logging.getLogger("wardmd")
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
+PARSER_REVISION = "2026-12-17-telegram-diagnostics"
 
 db = Database(config.DATABASE_PATH)
 parser = NewsParser(db)
@@ -94,7 +95,7 @@ def source_catalog_fingerprint() -> str:
         {key: item[key] for key in ("name", "url", "country", "language", "kind")}
         for item in SOURCES
     ]
-    serialized = json.dumps(catalog, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    serialized = PARSER_REVISION + json.dumps(catalog, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
@@ -146,6 +147,11 @@ async def run_parser(mode: str) -> None:
         run_id = await asyncio.to_thread(db.start_run, mode)
         try:
             articles = await parser.collect(backfill=mode == "backfill")
+            await asyncio.to_thread(
+                db.set_setting,
+                "last_source_issues",
+                json.dumps(parser.source_issues, ensure_ascii=False),
+            )
             found, inserted = await asyncio.to_thread(db.save_articles, articles)
             translator.db = db
             translated = 0
@@ -295,6 +301,11 @@ async def index(request: Request):
 @app.get("/api/status", dependencies=[Depends(require_user)])
 async def api_status():
     stats = await asyncio.to_thread(db.stats)
+    raw_source_issues = await asyncio.to_thread(db.get_setting, "last_source_issues", "[]")
+    try:
+        source_issues = json.loads(raw_source_issues or "[]")
+    except (TypeError, ValueError):
+        source_issues = []
     return {
         **stats,
         "running": parser_state["running"],
@@ -312,6 +323,7 @@ async def api_status():
             "international": sum(item["scope"] == "international" for item in SOURCES),
         },
         "telegram": await telegram.status(),
+        "source_issues": source_issues,
         "digest_at": await asyncio.to_thread(db.get_setting, "last_digest_at"),
         "digest_error": await asyncio.to_thread(db.get_setting, "last_digest_error"),
         "site_url": config.WARDMD_URL,
