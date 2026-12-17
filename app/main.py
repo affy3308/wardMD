@@ -36,6 +36,7 @@ parse_lock = asyncio.Lock()
 background_tasks: set[asyncio.Task] = set()
 parser_state = {"running": False, "mode": None, "started_at": None}
 login_attempts: dict[str, list[float]] = {}
+action_attempts: dict[str, list[float]] = {}
 
 
 class SummaryRequest(BaseModel):
@@ -66,8 +67,23 @@ def _valid_session(request: Request) -> bool:
 
 
 def require_user(request: Request) -> None:
-    if not _valid_session(request):
+    if not config.PUBLIC_ACCESS and not _valid_session(request):
         raise HTTPException(status_code=401, detail="Требуется вход")
+
+
+def _client_key(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    return forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
+
+
+def rate_limit(request: Request, action: str, limit: int, window_seconds: int) -> None:
+    now = time.time()
+    key = f"{action}:{_client_key(request)}"
+    attempts = [stamp for stamp in action_attempts.get(key, []) if now - stamp < window_seconds]
+    if len(attempts) >= limit:
+        raise HTTPException(status_code=429, detail="Слишком много запросов. Попробуйте немного позже.")
+    attempts.append(now)
+    action_attempts[key] = attempts
 
 
 async def run_parser(mode: str) -> None:
@@ -146,15 +162,16 @@ def login_response(message: str = "", status_code: int = 200) -> HTMLResponse:
 
 @app.get("/login")
 async def login_page(request: Request):
-    if _valid_session(request):
+    if config.PUBLIC_ACCESS or _valid_session(request):
         return RedirectResponse("/", status_code=303)
     return login_response()
 
 
 @app.post("/login")
 async def login(request: Request, password: str = Form(...)):
-    forwarded = request.headers.get("x-forwarded-for", "")
-    client = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
+    if config.PUBLIC_ACCESS:
+        return RedirectResponse("/", status_code=303)
+    client = _client_key(request)
     now = time.time()
     attempts = [stamp for stamp in login_attempts.get(client, []) if now - stamp < 300]
     if len(attempts) >= 8:
@@ -171,14 +188,14 @@ async def login(request: Request, password: str = Form(...)):
 
 @app.post("/logout")
 async def logout():
-    response = RedirectResponse("/login", status_code=303)
+    response = RedirectResponse("/" if config.PUBLIC_ACCESS else "/login", status_code=303)
     response.delete_cookie("wardmd_session", path="/")
     return response
 
 
 @app.get("/")
 async def index(request: Request):
-    if not _valid_session(request):
+    if not config.PUBLIC_ACCESS and not _valid_session(request):
         return RedirectResponse("/login", status_code=303)
     return FileResponse(BASE_DIR / "index.html")
 
@@ -190,6 +207,7 @@ async def api_status():
         **stats,
         "running": parser_state["running"],
         "running_mode": parser_state["mode"],
+        "public_access": config.PUBLIC_ACCESS,
         "archive_start": config.ARCHIVE_START.isoformat(),
         "ai_configured": bool(config.MOONSHOT_API_KEY),
         "proxy_configured": bool(config.PARSER_PROXY_URLS),
@@ -241,7 +259,8 @@ async def api_articles(
 
 
 @app.post("/api/refresh", dependencies=[Depends(require_user)])
-async def api_refresh():
+async def api_refresh(request: Request):
+    rate_limit(request, "refresh", 1, 60)
     if parse_lock.locked():
         raise HTTPException(409, "Сбор уже выполняется")
     mode = "backfill" if await asyncio.to_thread(db.is_empty) else "update"
@@ -250,7 +269,8 @@ async def api_refresh():
 
 
 @app.post("/api/summarize", dependencies=[Depends(require_user)])
-async def api_summarize(payload: SummaryRequest):
+async def api_summarize(request: Request, payload: SummaryRequest):
+    rate_limit(request, "summarize", 5, 600)
     ids = list(dict.fromkeys(payload.ids))
     articles = await asyncio.to_thread(db.get_articles, ids)
     if not articles:
@@ -270,7 +290,8 @@ async def api_summarize(payload: SummaryRequest):
 
 
 @app.post("/api/telegram/send", dependencies=[Depends(require_user)])
-async def api_telegram_send(payload: TelegramRequest):
+async def api_telegram_send(request: Request, payload: TelegramRequest):
+    rate_limit(request, "telegram", 5, 600)
     try:
         messages = await telegram.send_digest(payload.markdown)
     except TelegramError as exc:
