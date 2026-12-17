@@ -252,7 +252,7 @@ $("#scope-tabs").addEventListener("click", (event) => {
 $("#period-filter").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-period]"); if (!button) return;
   state.period = button.dataset.period; state.page = 1;
-  $$("#period-filter button").forEach((button) => button.classList.toggle("active", item === button));
+  $$("#period-filter button").forEach((item) => item.classList.toggle("active", item === button));
   $("#month-input").hidden = state.period !== "month";
   if (state.period === "month" && !state.month) { const now = new Date(); state.month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`; $("#month-input").value = state.month; }
   loadArticles();
