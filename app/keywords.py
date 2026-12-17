@@ -124,6 +124,13 @@ def source(name: str, url: str, *, country: str = "RU", language: str = "ru", ki
 SOURCES = [
     source("PropTech.Media", "https://feeds.tildaapi.com/api/getfeed/?feeduid=768052739921&recid=546451799&size=50&slice=1&sort%5Bdate%5D=desc", kind="tilda_feed"),
     source("Digital Developer", "https://digitaldeveloper.ru/"),
+    source("ПИК — Telegram", "https://t.me/s/pik_ru", kind="telegram"),
+    source("ГК ФСК — Telegram", "https://t.me/s/gk_fsk", kind="telegram"),
+    source("Первый ДСК — Telegram", "https://t.me/s/pervyidsk", kind="telegram"),
+    source("STONE — Telegram", "https://t.me/s/stone_developer", kind="telegram"),
+    source("А101 — Telegram", "https://t.me/s/gk_a101", kind="telegram"),
+    source("Брусника — Telegram", "https://t.me/s/brusnikacompany", kind="telegram"),
+    source("ДОМ.РФ Тех — Telegram", "https://t.me/s/domrf_tech", kind="telegram"),
     source("Хабр — DIY", "https://habr.com/ru/rss/hubs/diy/", kind="rss"),
     source("Хабр — IoT", "https://habr.com/ru/rss/hubs/internet_of_things/", kind="rss"),
     source("Хабр — ИБ", "https://habr.com/ru/rss/hubs/infosecurity/", kind="rss"),
