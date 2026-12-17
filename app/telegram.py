@@ -42,23 +42,33 @@ class TelegramError(RuntimeError):
 
 
 class TelegramHTTPClient:
+    _last_working_proxy = ""
+
     def __init__(self, timeout: float):
         self.last_channel = "direct"
         self._preferred = 0
-        self._clients = [("direct", httpx.AsyncClient(timeout=timeout, trust_env=False))]
+        self._proxy_urls = {}
+        request_timeout = httpx.Timeout(timeout=timeout, connect=5.0)
+        self._clients = [("direct", httpx.AsyncClient(timeout=request_timeout, trust_env=False))]
         for index, proxy_url in enumerate(config.telegram_proxy_urls(), 1):
+            label = f"proxy-{index}"
             try:
                 self._clients.append((
-                    f"proxy-{index}",
-                    httpx.AsyncClient(timeout=timeout, proxy=proxy_url, trust_env=False),
+                    label,
+                    httpx.AsyncClient(timeout=request_timeout, proxy=proxy_url, trust_env=False),
                 ))
+                self._proxy_urls[label] = proxy_url
             except Exception as exc:
                 logger.error("Telegram proxy-%s could not be initialized: %s", index, type(exc).__name__)
+        for index, (label, _) in enumerate(self._clients):
+            if self._proxy_urls.get(label) == type(self)._last_working_proxy and label != "direct":
+                self._preferred = index
+                break
 
     async def __aenter__(self):
         return self
 
-    async def __aexit__(self, exc_type, exc, traceback):
+    async def __aexit__(self, exc_type, traceback):
         for _, client in self._clients:
             await client.aclose()
 
@@ -72,6 +82,7 @@ class TelegramHTTPClient:
                 response.raise_for_status()
                 self._preferred = index
                 self.last_channel = label
+                type(self)._last_working_proxy = self._proxy_urls.get(label, "")
                 return response
             except Exception as exc:
                 last_error = exc
