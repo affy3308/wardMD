@@ -41,6 +41,44 @@ class TelegramError(RuntimeError):
     pass
 
 
+class TelegramHTTPClient:
+    def __init__(self, timeout: float):
+        self.last_channel = "direct"
+        self._preferred = 0
+        self._clients = [("direct", httpx.AsyncClient(timeout=timeout, trust_env=False))]
+        for index, proxy_url in enumerate(config.PARSER_PROXY_URLS, 1):
+            try:
+                self._clients.append((
+                    f"proxy-{index}",
+                    httpx.AsyncClient(timeout=timeout, proxy=proxy_url, trust_env=False),
+                ))
+            except Exception as exc:
+                logger.error("Telegram proxy-%s could not be initialized: %s", index, type(exc).__name__)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback):
+        for _, client in self._clients:
+            await client.aclose()
+
+    async def post(self, url: str, **kwargs) -> httpx.Response:
+        order = [self._preferred] + [index for index in range(len(self._clients)) if index != self._preferred]
+        last_error = None
+        for index in order:
+            label, client = self._clients[index]
+            try:
+                response = await client.post(url, **kwargs)
+                response.raise_for_status()
+                self._preferred = index
+                self.last_channel = label
+                return response
+            except Exception as exc:
+                last_error = exc
+                logger.debug("Telegram Bot API request through %s failed: %s", label, type(exc).__name__)
+        raise last_error or RuntimeError("No Telegram request channels available")
+
+
 def _inline_markdown_html(text: str) -> str:
     pattern = re.compile(r"(\*\*[^*]+\*\*|\[[^\]]+\]\(https?://[^\s)]+\))")
     parts = []
@@ -212,14 +250,17 @@ class TelegramSender:
         self._updates_lock = asyncio.Lock()
         self._last_poll_error = ""
         self._last_poll_success_at = ""
+        self._last_poll_channel = ""
 
     def _safe_error(self, error: Exception) -> str:
         message = str(error)
         if config.TELEGRAM_BOT_TOKEN:
             message = message.replace(config.TELEGRAM_BOT_TOKEN, "[redacted]")
+        for proxy_url in config.PARSER_PROXY_URLS:
+            message = message.replace(proxy_url, "[redacted-proxy]")
         return f"{type(error).__name__}: {message}"[:500]
 
-    async def _api(self, client: httpx.AsyncClient, method: str, **kwargs) -> httpx.Response:
+    async def _api(self, client: TelegramHTTPClient, method: str, **kwargs) -> httpx.Response:
         if not config.TELEGRAM_BOT_TOKEN:
             raise TelegramError("Токен Telegram-бота не настроен")
         return await client.post(f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/{method}", **kwargs)
@@ -265,7 +306,7 @@ class TelegramSender:
     def save_preferences(self, chat_id: str, preferences: dict) -> None:
         self.db.set_setting(f"telegram_prefs:{chat_id}", json.dumps(normalize_preferences(preferences), ensure_ascii=False))
 
-    async def _show_settings(self, client: httpx.AsyncClient, chat_id: str, preferences: dict, menu: str = "root", message_id: int | None = None) -> None:
+    async def _show_settings(self, client: TelegramHTTPClient, chat_id: str, preferences: dict, menu: str = "root", message_id: int | None = None) -> None:
         payload = {
             "chat_id": chat_id,
             "text": settings_text(preferences),
@@ -284,11 +325,12 @@ class TelegramSender:
             payload = {"timeout": timeout, "allowed_updates": ["message", "callback_query"]}
             if self._update_offset:
                 payload["offset"] = self._update_offset
-            async with httpx.AsyncClient(timeout=timeout + 15) as client:
+            async with TelegramHTTPClient(timeout=timeout + 15) as client:
                 response = await self._api(client, "getUpdates", json=payload)
                 data = self._data(response)
                 self._last_poll_error = ""
                 self._last_poll_success_at = datetime.now(timezone.utc).isoformat()
+                self._last_poll_channel = client.last_channel
                 for update in data.get("result", []):
                     update_id = int(update.get("update_id", 0))
                     try:
@@ -302,7 +344,7 @@ class TelegramSender:
                         self._update_offset = update_id + 1
                         self.db.set_setting("telegram_update_offset", str(self._update_offset))
 
-    async def _handle_message(self, client: httpx.AsyncClient, message: dict) -> None:
+    async def _handle_message(self, client: TelegramHTTPClient, message: dict) -> None:
         chat = message.get("chat") or {}
         if chat.get("type") != "private" or chat.get("id") is None:
             return
@@ -329,7 +371,7 @@ class TelegramSender:
             if not await self._send_requested_links(client, chat_id, text):
                 await self._show_settings(client, chat_id, self.preferences(chat_id))
 
-    async def _handle_callback(self, client: httpx.AsyncClient, callback: dict) -> None:
+    async def _handle_callback(self, client: TelegramHTTPClient, callback: dict) -> None:
         message = callback.get("message") or {}
         chat = message.get("chat") or {}
         if chat.get("type") != "private" or chat.get("id") is None:
@@ -394,20 +436,20 @@ class TelegramSender:
             menu = "root"
         await self._show_settings(client, chat_id, preferences, menu, message_id)
 
-    async def _send_text(self, client: httpx.AsyncClient, chat_id: str, text: str) -> None:
+    async def _send_text(self, client: TelegramHTTPClient, chat_id: str, text: str) -> None:
         response = await self._api(client, "sendMessage", json={
             "chat_id": chat_id, "text": text, "disable_web_page_preview": True,
         })
         self._data(response)
 
-    async def _send_html(self, client: httpx.AsyncClient, chat_id: str, text: str) -> None:
+    async def _send_html(self, client: TelegramHTTPClient, chat_id: str, text: str) -> None:
         response = await self._api(client, "sendMessage", json={
             "chat_id": chat_id, "text": text, "parse_mode": "HTML",
             "disable_web_page_preview": True,
         })
         self._data(response)
 
-    async def _send_markdown(self, client: httpx.AsyncClient, chat_id: str, markdown: str, personalized: bool = False) -> int:
+    async def _send_markdown(self, client: TelegramHTTPClient, chat_id: str, markdown: str, personalized: bool = False) -> int:
         chunks = split_message(markdown, 3000)
         sent = 0
         for index, chunk in enumerate(chunks, 1):
@@ -428,14 +470,14 @@ class TelegramSender:
         except Exception as exc:
             logger.warning("Personal digest for chat %s failed: %s", chat_id, exc)
             if not automatic:
-                async with httpx.AsyncClient(timeout=35) as client:
+                async with TelegramHTTPClient(timeout=35) as client:
                     await self._send_text(client, chat_id, f"Не удалось сформировать дайджест: {exc}")
                 return 0
             raise TelegramError(str(exc)) from exc
         article_ids = [int(item) for item in digest.get("article_ids", [])]
         if not article_ids:
             if not automatic:
-                async with httpx.AsyncClient(timeout=35) as client:
+                async with TelegramHTTPClient(timeout=35) as client:
                     await self._send_text(client, chat_id, "По выбранным фильтрам материалов нет. Измените период, темы или географию в /settings.")
             return 0
         fingerprint = json.dumps(article_ids)
@@ -449,13 +491,13 @@ class TelegramSender:
         )
         text = digest["markdown"] + "\n\n## Материалы\n" + materials + "\n\nНапишите «ссылки 1 3 5», чтобы получить нужные оригиналы."
         self.db.set_setting(f"telegram_digest_articles:{chat_id}", json.dumps([article["id"] for article in ordered]))
-        async with httpx.AsyncClient(timeout=35) as client:
+        async with TelegramHTTPClient(timeout=35) as client:
             sent = await self._send_markdown(client, chat_id, text, personalized=True)
         if automatic:
             self.db.set_setting(fingerprint_key, fingerprint)
         return sent
 
-    async def _send_requested_links(self, client: httpx.AsyncClient, chat_id: str, text: str) -> bool:
+    async def _send_requested_links(self, client: TelegramHTTPClient, chat_id: str, text: str) -> bool:
         lowered = text.lower()
         numeric_only = re.fullmatch(r"[\d\s,;.–—-]+", text) is not None
         if not numeric_only and not re.search(r"ссыл|стать|материал|номер", lowered):
@@ -533,9 +575,11 @@ class TelegramSender:
             "delivery": "long_polling",
             "poll_error": self._last_poll_error,
             "last_poll_success_at": self._last_poll_success_at,
+            "poll_channel": self._last_poll_channel,
+            "proxy_channels": len(config.PARSER_PROXY_URLS),
         }
 
     async def send_digest(self, markdown: str) -> int:
         chat_id = await self.discover_chat()
-        async with httpx.AsyncClient(timeout=35) as client:
+        async with TelegramHTTPClient(timeout=35) as client:
             return await self._send_markdown(client, chat_id, markdown)
