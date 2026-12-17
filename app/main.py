@@ -374,8 +374,8 @@ async def api_status():
         "ai_configured": bool(config.MOONSHOT_API_KEY),
         "translation_provider": "free_google_local",
         "translation_local_ready": translator.local_ready,
-        "proxy_configured": bool(config.PARSER_PROXY_URLS),
-        "proxy_channels": len(config.PARSER_PROXY_URLS),
+        "proxy_configured": bool(config.telegram_proxy_urls()),
+        "proxy_channels": len(config.telegram_proxy_urls()),
         "configured_sources": {
             "all": len(SOURCES),
             "russia": sum(item["scope"] == "russia" for item in SOURCES),

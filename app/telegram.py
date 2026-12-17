@@ -46,7 +46,7 @@ class TelegramHTTPClient:
         self.last_channel = "direct"
         self._preferred = 0
         self._clients = [("direct", httpx.AsyncClient(timeout=timeout, trust_env=False))]
-        for index, proxy_url in enumerate(config.PARSER_PROXY_URLS, 1):
+        for index, proxy_url in enumerate(config.telegram_proxy_urls(), 1):
             try:
                 self._clients.append((
                     f"proxy-{index}",
@@ -256,7 +256,7 @@ class TelegramSender:
         message = str(error)
         if config.TELEGRAM_BOT_TOKEN:
             message = message.replace(config.TELEGRAM_BOT_TOKEN, "[redacted]")
-        for proxy_url in config.PARSER_PROXY_URLS:
+        for proxy_url in config.telegram_proxy_urls():
             message = message.replace(proxy_url, "[redacted-proxy]")
         return f"{type(error).__name__}: {message}"[:500]
 
@@ -576,7 +576,7 @@ class TelegramSender:
             "poll_error": self._last_poll_error,
             "last_poll_success_at": self._last_poll_success_at,
             "poll_channel": self._last_poll_channel,
-            "proxy_channels": len(config.PARSER_PROXY_URLS),
+            "proxy_channels": len(config.telegram_proxy_urls()),
         }
 
     async def send_digest(self, markdown: str) -> int:

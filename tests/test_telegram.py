@@ -80,10 +80,28 @@ class FakeHTTPClient:
 
 
 class TelegramHTTPClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_proxy_file_is_reloaded_and_deduplicated(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "tg_proxies.txt"
+            path.write_text(
+                "# checked proxies\nsocks5://first.proxy.local:1080\nhttp://env.proxy.local:8080\n",
+                encoding="utf-8",
+            )
+            with patch.object(config, "TELEGRAM_PROXY_FILE", str(path)), patch.object(
+                config, "PARSER_PROXY_URLS", ["http://env.proxy.local:8080"],
+            ):
+                self.assertEqual(config.telegram_proxy_urls(), [
+                    "http://env.proxy.local:8080", "socks5://first.proxy.local:1080",
+                ])
+                path.write_text("socks5://second.proxy.local:1080\n", encoding="utf-8")
+                self.assertEqual(config.telegram_proxy_urls(), [
+                    "http://env.proxy.local:8080", "socks5://second.proxy.local:1080",
+                ])
+
     async def test_direct_failure_uses_proxy_and_remembers_working_channel(self):
         direct = FakeHTTPClient(httpx.ConnectError("blocked"))
         proxy = FakeHTTPClient()
-        with patch("app.telegram.config.PARSER_PROXY_URLS", ["http://user:secret@proxy.local:8080"]), patch(
+        with patch("app.telegram.config.telegram_proxy_urls", return_value=["http://user:secret@proxy.local:8080"]), patch(
             "app.telegram.httpx.AsyncClient", side_effect=[direct, proxy],
         ):
             async with TelegramHTTPClient(timeout=1) as client:
@@ -98,7 +116,7 @@ class TelegramHTTPClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_direct_success_does_not_use_proxy(self):
         direct = FakeHTTPClient()
         proxy = FakeHTTPClient()
-        with patch("app.telegram.config.PARSER_PROXY_URLS", ["http://proxy.local:8080"]), patch(
+        with patch("app.telegram.config.telegram_proxy_urls", return_value=["http://proxy.local:8080"]), patch(
             "app.telegram.httpx.AsyncClient", side_effect=[direct, proxy],
         ):
             async with TelegramHTTPClient(timeout=1) as client:
@@ -168,7 +186,7 @@ class TelegramPollingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_telegram_error_is_redacted(self):
         proxy_url = "http://user:proxy-secret@proxy.local:8080"
-        with patch("app.telegram.config.PARSER_PROXY_URLS", [proxy_url]):
+        with patch("app.telegram.config.telegram_proxy_urls", return_value=[proxy_url]):
             message = self.sender._safe_error(RuntimeError(f"request to bot test-token via {proxy_url} failed"))
         self.assertNotIn("test-token", message)
         self.assertNotIn("proxy-secret", message)

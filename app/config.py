@@ -59,7 +59,27 @@ DIGEST_ARTICLE_COUNT = max(4, min(20, int(os.getenv("DIGEST_ARTICLE_COUNT", "12"
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 TELEGRAM_BOT_URL = os.getenv("TELEGRAM_BOT_URL", "https://t.me/WrdMD_bot")
+TELEGRAM_PROXY_FILE = os.getenv(
+    "TELEGRAM_PROXY_FILE", "/opt/majordom-monitor/data/tg_proxies.txt",
+).strip()
 WARDMD_URL = os.getenv("WARDMD_URL", "http://127.0.0.1:8001").rstrip("/")
+
+
+def telegram_proxy_urls() -> list[str]:
+    values = list(PARSER_PROXY_URLS)
+    if TELEGRAM_PROXY_FILE:
+        path = Path(TELEGRAM_PROXY_FILE)
+        if not path.is_absolute():
+            path = BASE_DIR / path
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            item = line.strip()
+            if item and not item.startswith("#") and item not in values:
+                values.append(item)
+    return values
 
 
 def safe_ai_error(error: Exception) -> str:
