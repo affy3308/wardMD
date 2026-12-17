@@ -10,6 +10,10 @@ BACKUP="$BACKUP_ROOT/$STAMP"
 ENV_FILE="$DEST/.env"
 MONITOR_BEFORE="$(systemctl show monitor -p ActiveState -p SubState -p ActiveEnterTimestamp --no-pager 2>/dev/null || true)"
 
+printf 'WARDMD_MEMORY_BEFORE\n'
+free -m || true
+ps -eo pid,comm,rss --sort=-rss | head -12 || true
+
 [[ "$SRC" != "$DEST" ]]
 for required in app/main.py index.html static/app.js static/styles.css run.py requirements.txt deploy/wardmd.service deploy/wardmd.caddy deploy/install_translation_model.py; do
   [[ -f "$SRC/$required" ]]
@@ -200,6 +204,10 @@ if [[ "$MONITOR_BEFORE" != "$MONITOR_AFTER" ]]; then
 fi
 
 printf 'WARDMD_DEPLOY_OK\n'
+printf 'WARDMD_MEMORY_AFTER\n'
+free -m || true
+systemctl show wardmd -p MemoryCurrent -p MemoryPeak -p NRestarts --no-pager || true
+ps -eo pid,comm,rss --sort=-rss | head -12 || true
 systemctl is-active wardmd
 curl -fsS http://127.0.0.1:8001/healthz
 printf '\nBACKUP_DIR=%s\n' "$BACKUP"
