@@ -1,0 +1,10 @@
+wardmd.ru, www.wardmd.ru {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8001
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+}

@@ -1,0 +1,28 @@
+[Unit]
+Description=WardMD PropTech radar
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wardmd
+Group=wardmd
+WorkingDirectory=/opt/wardmd
+ExecStart=/opt/wardmd/.venv/bin/python /opt/wardmd/run.py --host 127.0.0.1 --port 8001
+Restart=on-failure
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/wardmd/data
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryMax=768M
+CPUQuota=150%
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
