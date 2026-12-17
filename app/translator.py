@@ -98,9 +98,7 @@ class ArticleTranslator:
             )
             return True
         except Exception as exc:
-            safe_error = str(exc)
-            if config.MOONSHOT_API_KEY:
-                safe_error = safe_error.replace(config.MOONSHOT_API_KEY, "[redacted]")
+            safe_error = config.safe_ai_error(exc)
             await asyncio.to_thread(self.db.fail_translation, article["id"], safe_error)
             logger.warning("Translation failed for article %s: %s", article["id"], safe_error)
             return False

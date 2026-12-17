@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from app import config
 from app.db import Database
 from app.translator import ArticleTranslator, TranslationError, parse_translation
 
@@ -80,6 +81,15 @@ class TranslatorTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_key_leaves_article_pending(self):
         self.assertEqual(await self.translator.translate_pending(), 0)
         self.assertEqual(self.db.get_articles([1])[0]["translation_status"], "pending")
+
+    async def test_quota_error_is_public_safe(self):
+        error = RuntimeError("org-example <ak-prefix> insufficient balance secret-full")
+        with patch("app.config.MOONSHOT_API_KEY", "secret-full"):
+            message = config.safe_ai_error(error)
+        self.assertIn("недостатка средств", message)
+        self.assertNotIn("org-example", message)
+        self.assertNotIn("ak-prefix", message)
+        self.assertNotIn("secret-full", message)
 
     async def test_translation_is_parallel_but_bounded_and_disables_thinking(self):
         articles = []

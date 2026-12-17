@@ -1,4 +1,5 @@
 import os
+import re
 from datetime import date
 from pathlib import Path
 
@@ -52,3 +53,13 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 TELEGRAM_BOT_URL = os.getenv("TELEGRAM_BOT_URL", "https://t.me/WrdMD_bot")
 WARDMD_URL = os.getenv("WARDMD_URL", "http://127.0.0.1:8001").rstrip("/")
+
+
+def safe_ai_error(error: Exception) -> str:
+    text = str(error)
+    if "insufficient balance" in text or "exceeded_current_quota_error" in text:
+        return "Kimi API не ответил: аккаунт приостановлен из-за недостатка средств. Пополните баланс или проверьте тариф и платёжные данные."
+    if MOONSHOT_API_KEY:
+        text = text.replace(MOONSHOT_API_KEY, "[redacted]")
+    text = re.sub(r"org-[A-Za-z0-9_-]+", "[redacted-org]", text)
+    return re.sub(r"<ak-[^>]+>", "[redacted-key]", text)

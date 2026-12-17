@@ -56,7 +56,7 @@ async def summarize_articles(articles: list[dict]) -> str:
             extra_body={"thinking": {"type": "disabled"}},
         )
     except Exception as exc:
-        raise SummaryUnavailable(f"Kimi API не ответил: {exc}") from exc
+        raise SummaryUnavailable(config.safe_ai_error(exc)) from exc
     finally:
         await client.close()
     content = response.choices[0].message.content if response.choices else ""

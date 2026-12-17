@@ -142,7 +142,7 @@ async def run_parser(mode: str) -> None:
                     if digest["telegram"]["sent"]:
                         message += " и отправлен в Telegram"
                 except Exception as exc:
-                    safe_error = str(exc).replace(config.MOONSHOT_API_KEY, "[redacted]") if config.MOONSHOT_API_KEY else str(exc)
+                    safe_error = config.safe_ai_error(exc)
                     await asyncio.to_thread(db.set_setting, "last_digest_error", safe_error[:1000])
                     logger.exception("Automatic digest failed; collected articles are preserved")
                     message += ", дайджест временно недоступен"
@@ -162,7 +162,7 @@ async def resume_ai_work() -> None:
         if config.MOONSHOT_API_KEY and (translated > 0 or not has_digest):
             await generate_digest(send_telegram=True)
     except Exception as exc:
-        safe_error = str(exc).replace(config.MOONSHOT_API_KEY, "[redacted]") if config.MOONSHOT_API_KEY else str(exc)
+        safe_error = config.safe_ai_error(exc)
         await asyncio.to_thread(db.set_setting, "last_digest_error", safe_error[:1000])
         logger.exception("Background AI recovery failed")
 
