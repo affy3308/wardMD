@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import hashlib
 import hmac
 import json
@@ -40,6 +41,37 @@ background_tasks: set[asyncio.Task] = set()
 parser_state = {"running": False, "mode": None, "started_at": None}
 login_attempts: dict[str, list[float]] = {}
 action_attempts: dict[str, list[float]] = {}
+ATTEMPTS_TTL_SECONDS = 600
+ATTEMPTS_MAX_KEYS = 1024
+
+
+def prune_attempts(store: dict[str, list[float]], now: float) -> None:
+    for key, stamps in list(store.items()):
+        recent = [stamp for stamp in stamps if now - stamp < ATTEMPTS_TTL_SECONDS]
+        if recent:
+            store[key] = recent
+        else:
+            store.pop(key, None)
+    if len(store) > ATTEMPTS_MAX_KEYS:
+        oldest = sorted(store, key=lambda key: max(store[key]))[:len(store) - ATTEMPTS_MAX_KEYS]
+        for key in oldest:
+            store.pop(key, None)
+
+
+def process_memory_status() -> dict:
+    try:
+        fields = {}
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith(("VmRSS:", "VmHWM:")):
+                name, value = line.split(":", 1)
+                fields[name] = round(int(value.strip().split()[0]) / 1024, 1)
+        return {
+            "rss_mb": fields.get("VmRSS"),
+            "peak_rss_mb": fields.get("VmHWM"),
+            "background_tasks": len(background_tasks),
+        }
+    except (FileNotFoundError, PermissionError, ValueError, IndexError):
+        return {"background_tasks": len(background_tasks)}
 
 
 class SummaryRequest(BaseModel):
@@ -81,6 +113,7 @@ def _client_key(request: Request) -> str:
 
 def rate_limit(request: Request, action: str, limit: int, window_seconds: int) -> None:
     now = time.time()
+    prune_attempts(action_attempts, now)
     key = f"{action}:{_client_key(request)}"
     attempts = [stamp for stamp in action_attempts.get(key, []) if now - stamp < window_seconds]
     if len(attempts) >= limit:
@@ -166,6 +199,8 @@ async def run_parser(mode: str) -> None:
             articles = await parser.collect(backfill=mode == "backfill")
             await store_telegram_diagnostics()
             found, inserted = await asyncio.to_thread(db.save_articles, articles)
+            del articles
+            gc.collect()
             translator.db = db
             translated = 0
             try:
@@ -284,6 +319,7 @@ async def login(request: Request, password: str = Form(...)):
         return RedirectResponse("/", status_code=303)
     client = _client_key(request)
     now = time.time()
+    prune_attempts(login_attempts, now)
     attempts = [stamp for stamp in login_attempts.get(client, []) if now - stamp < 300]
     if len(attempts) >= 8:
         return login_response("Слишком много попыток. Подождите 5 минут.", 429)
@@ -323,6 +359,7 @@ async def api_status():
         **stats,
         "running": parser_state["running"],
         "running_mode": parser_state["mode"],
+        "process": process_memory_status(),
         "public_access": config.PUBLIC_ACCESS,
         "archive_start": config.ARCHIVE_START.isoformat(),
         "ai_configured": bool(config.MOONSHOT_API_KEY),
