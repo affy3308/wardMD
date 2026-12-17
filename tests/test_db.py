@@ -63,6 +63,7 @@ class DatabaseTests(unittest.TestCase):
         pending = self.db.pending_translations()
         self.assertEqual(len(pending), 1)
         self.assertEqual(pending[0]["translation_status"], "failed")
+        self.assertEqual(self.db.stats()["translation_issues"][0]["translation_error"], "temporary")
 
     def test_recent_digest_mixes_scopes_without_read_marks(self):
         self.db.save_articles([article(), foreign_article()])

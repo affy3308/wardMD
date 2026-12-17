@@ -279,6 +279,11 @@ class Database:
             today = connection.execute("SELECT COUNT(*) FROM articles WHERE date(published_at)=date('now')").fetchone()[0]
             scopes = connection.execute("SELECT scope, COUNT(*) AS count FROM articles GROUP BY scope").fetchall()
             translations = connection.execute("SELECT translation_status, COUNT(*) AS count FROM articles GROUP BY translation_status").fetchall()
+            translation_issues = connection.execute(
+                """SELECT id, source, translation_error FROM articles
+                   WHERE translation_status='failed' AND translation_error<>''
+                   ORDER BY updated_at DESC, id DESC LIMIT 3"""
+            ).fetchall()
             sources = connection.execute("SELECT source, scope, COUNT(*) AS count FROM articles GROUP BY source, scope ORDER BY count DESC").fetchall()
             last = connection.execute("SELECT * FROM fetch_runs ORDER BY id DESC LIMIT 1").fetchone()
         scope_counts = {row["scope"]: row["count"] for row in scopes}
@@ -288,6 +293,7 @@ class Database:
             "russia": scope_counts.get("russia", 0),
             "international": scope_counts.get("international", 0),
             "translations": {row["translation_status"]: row["count"] for row in translations},
+            "translation_issues": [dict(row) for row in translation_issues],
             "sources": [dict(row) for row in sources],
             "last_run": dict(last) if last else None,
         }

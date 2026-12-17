@@ -100,6 +100,7 @@ async def generate_digest(*, send_telegram: bool, ids: list[int] | None = None) 
         await asyncio.to_thread(db.set_setting, "last_digest_markdown", markdown)
         await asyncio.to_thread(db.set_setting, "last_digest_at", generated_at)
         await asyncio.to_thread(db.set_setting, "last_digest_articles", str(len(articles)))
+        await asyncio.to_thread(db.set_setting, "last_digest_error", "")
         telegram_result = {"sent": False, "messages": 0, "error": ""}
         if send_telegram:
             try:
@@ -141,6 +142,8 @@ async def run_parser(mode: str) -> None:
                     if digest["telegram"]["sent"]:
                         message += " и отправлен в Telegram"
                 except Exception as exc:
+                    safe_error = str(exc).replace(config.MOONSHOT_API_KEY, "[redacted]") if config.MOONSHOT_API_KEY else str(exc)
+                    await asyncio.to_thread(db.set_setting, "last_digest_error", safe_error[:1000])
                     logger.exception("Automatic digest failed; collected articles are preserved")
                     message += ", дайджест временно недоступен"
             await asyncio.to_thread(db.finish_run, run_id, "success", found, inserted, message)
@@ -158,7 +161,9 @@ async def resume_ai_work() -> None:
         has_digest = bool(await asyncio.to_thread(db.get_setting, "last_digest_markdown"))
         if config.MOONSHOT_API_KEY and (translated > 0 or not has_digest):
             await generate_digest(send_telegram=True)
-    except Exception:
+    except Exception as exc:
+        safe_error = str(exc).replace(config.MOONSHOT_API_KEY, "[redacted]") if config.MOONSHOT_API_KEY else str(exc)
+        await asyncio.to_thread(db.set_setting, "last_digest_error", safe_error[:1000])
         logger.exception("Background AI recovery failed")
 
 
@@ -275,6 +280,7 @@ async def api_status():
         },
         "telegram": await telegram.status(),
         "digest_at": await asyncio.to_thread(db.get_setting, "last_digest_at"),
+        "digest_error": await asyncio.to_thread(db.get_setting, "last_digest_error"),
         "site_url": config.WARDMD_URL,
     }
 
