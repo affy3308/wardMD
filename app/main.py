@@ -94,8 +94,26 @@ def source_catalog_fingerprint() -> str:
         {key: item[key] for key in ("name", "url", "country", "language", "kind")}
         for item in SOURCES
     ]
-    serialized = json.dumps(catalog, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    payload = {
+        "collector_version": 2,
+        "telegram_rss_bridge": config.TELEGRAM_RSS_BRIDGE_URL,
+        "catalog": catalog,
+    }
+    serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+async def store_telegram_diagnostics() -> None:
+    await asyncio.to_thread(
+        db.set_setting,
+        "telegram_source_diagnostics",
+        json.dumps(parser.telegram_diagnostics, ensure_ascii=False),
+    )
+    await asyncio.to_thread(
+        db.set_setting,
+        "telegram_source_diagnostics_at",
+        datetime.now(timezone.utc).isoformat(),
+    )
 
 
 async def generate_digest(
@@ -146,6 +164,7 @@ async def run_parser(mode: str) -> None:
         run_id = await asyncio.to_thread(db.start_run, mode)
         try:
             articles = await parser.collect(backfill=mode == "backfill")
+            await store_telegram_diagnostics()
             found, inserted = await asyncio.to_thread(db.save_articles, articles)
             translator.db = db
             translated = 0
@@ -318,6 +337,9 @@ async def api_status():
         },
         "telegram": await telegram.status(),
         "telegram_source_diagnostics": telegram_diagnostics,
+        "telegram_source_diagnostics_at": await asyncio.to_thread(
+            db.get_setting, "telegram_source_diagnostics_at"
+        ),
         "digest_at": await asyncio.to_thread(db.get_setting, "last_digest_at"),
         "digest_error": await asyncio.to_thread(db.get_setting, "last_digest_error"),
         "site_url": config.WARDMD_URL,
