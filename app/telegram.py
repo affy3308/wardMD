@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 import httpx
@@ -31,11 +32,61 @@ def split_message(text: str, limit: int = 3900) -> list[str]:
 class TelegramSender:
     def __init__(self, db: Database):
         self.db = db
+        self._update_offset = int(self.db.get_setting("telegram_update_offset", "0") or 0)
+        self._updates_lock = asyncio.Lock()
 
     async def _api(self, client: httpx.AsyncClient, method: str, **kwargs) -> httpx.Response:
         if not config.TELEGRAM_BOT_TOKEN:
             raise TelegramError("Токен Telegram-бота не настроен")
         return await client.post(f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/{method}", **kwargs)
+
+    async def poll_once(self, timeout: int = 0) -> None:
+        async with self._updates_lock:
+            payload = {"timeout": timeout, "allowed_updates": ["message"]}
+            if self._update_offset:
+                payload["offset"] = self._update_offset
+            async with httpx.AsyncClient(timeout=timeout + 15) as client:
+                response = await self._api(client, "getUpdates", json=payload)
+                data = response.json()
+                if not data.get("ok"):
+                    raise TelegramError(data.get("description", "Telegram API вернул ошибку"))
+                for update in data.get("result", []):
+                    update_id = int(update.get("update_id", 0))
+                    message = update.get("message") or {}
+                    chat = message.get("chat") or {}
+                    text = str(message.get("text") or "").strip()
+                    command = text.split(maxsplit=1)[0].split("@", 1)[0] if text else ""
+                    if chat.get("type") == "private" and chat.get("id") is not None and command == "/start":
+                        chat_id = str(chat["id"])
+                        self.db.set_setting("telegram_chat_id", chat_id)
+                        response = await self._api(
+                            client,
+                            "sendMessage",
+                            json={
+                                "chat_id": chat_id,
+                                "text": "WardMD подключён. Сюда будут приходить дайджесты PropTech, умных зданий, СКУД и домофонии.",
+                                "disable_web_page_preview": True,
+                            },
+                        )
+                        result = response.json()
+                        if not result.get("ok"):
+                            raise TelegramError(result.get("description", "Не удалось отправить подтверждение"))
+                    if update_id >= self._update_offset:
+                        self._update_offset = update_id + 1
+                        self.db.set_setting("telegram_update_offset", str(self._update_offset))
+
+    async def poll_updates(self) -> None:
+        while True:
+            try:
+                await self.poll_once(timeout=25)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                message = str(exc)
+                if config.TELEGRAM_BOT_TOKEN:
+                    message = message.replace(config.TELEGRAM_BOT_TOKEN, "[redacted]")
+                logger.warning("Telegram polling failed: %s", message)
+                await asyncio.sleep(5)
 
     async def discover_chat(self) -> str:
         if config.TELEGRAM_CHAT_ID:
@@ -43,22 +94,11 @@ class TelegramSender:
         saved = self.db.get_setting("telegram_chat_id")
         if saved:
             return saved
-        async with httpx.AsyncClient(timeout=25) as client:
-            response = await self._api(client, "getUpdates", json={"offset": -100, "timeout": 0})
-            data = response.json()
-        if not data.get("ok"):
-            raise TelegramError(data.get("description", "Telegram API вернул ошибку"))
-        candidates = []
-        for update in data.get("result", []):
-            message = update.get("message") or update.get("edited_message") or {}
-            chat = message.get("chat") or {}
-            if chat.get("type") == "private" and chat.get("id") is not None:
-                candidates.append((update.get("update_id", 0), str(chat["id"])))
-        if not candidates:
-            raise TelegramError("Откройте @WrdMD_bot и нажмите Start, затем повторите отправку")
-        chat_id = sorted(candidates)[-1][1]
-        self.db.set_setting("telegram_chat_id", chat_id)
-        return chat_id
+        await self.poll_once(timeout=0)
+        saved = self.db.get_setting("telegram_chat_id")
+        if saved:
+            return saved
+        raise TelegramError("Откройте @WrdMD_bot и нажмите Start, затем повторите отправку")
 
     async def status(self) -> dict:
         if not config.TELEGRAM_BOT_TOKEN:

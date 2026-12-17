@@ -123,6 +123,10 @@ def start_background_parser(mode: str) -> None:
 async def lifespan(_: FastAPI):
     scheduler.add_job(run_parser, IntervalTrigger(hours=config.FETCH_INTERVAL_HOURS), args=["update"], id="wardmd-news-update", max_instances=1, coalesce=True, replace_existing=True)
     scheduler.start()
+    if config.TELEGRAM_BOT_TOKEN:
+        task = asyncio.create_task(telegram.poll_updates())
+        background_tasks.add(task)
+        task.add_done_callback(background_tasks.discard)
     if await asyncio.to_thread(db.is_empty):
         start_background_parser("backfill")
     yield
