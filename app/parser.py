@@ -2,24 +2,35 @@ import asyncio
 import html
 import logging
 import random
+import re
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlunsplit
 
 import feedparser
 import httpx
 from bs4 import BeautifulSoup
 
 from app import config
-from app.classifier import classify
+from app.classifier import classify, title_key
 from app.db import Database
-from app.keywords import RSS_FEEDS, SEARCH_QUERIES, VC_SECTIONS
+from app.keywords import SEARCH_QUERIES, SOURCES, VC_SECTIONS
 
 logger = logging.getLogger("wardmd.parser")
 USER_AGENTS = [
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 WardMD/1.0",
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 WardMD/1.0",
 ]
+MONTHS = {
+    "января": 1, "февраля": 2, "марта": 3, "апреля": 4, "мая": 5, "июня": 6,
+    "июля": 7, "августа": 8, "сентября": 9, "октября": 10, "ноября": 11, "декабря": 12,
+    "январь": 1, "февраль": 2, "март": 3, "апрель": 4, "июнь": 6, "июль": 7,
+    "август": 8, "сентябрь": 9, "октябрь": 10, "ноябрь": 11, "декабрь": 12,
+    "january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
+    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "jun": 6, "jul": 7, "aug": 8,
+    "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
+}
 
 
 def clean_html(value: str) -> str:
@@ -41,26 +52,75 @@ def iso_date(value: datetime | date | None) -> str | None:
     return value.astimezone(timezone.utc).isoformat()
 
 
+def parse_date(value: str | None) -> str | None:
+    value = " ".join((value or "").split()).strip()
+    if not value:
+        return None
+    try:
+        return iso_date(datetime.fromisoformat(value.replace("Z", "+00:00")))
+    except ValueError:
+        pass
+    try:
+        return iso_date(parsedate_to_datetime(value))
+    except (TypeError, ValueError):
+        pass
+    numeric = re.search(r"(?<!\d)(\d{1,2})[.](\d{1,2})[.](\d{4})(?!\d)", value)
+    if numeric:
+        day, month, year = map(int, numeric.groups())
+        try:
+            return iso_date(datetime(year, month, day, tzinfo=timezone.utc))
+        except ValueError:
+            return None
+    lowered = value.lower().replace("ё", "е")
+    match = re.search(r"(?<!\d)(\d{1,2})\s+([a-zа-я.]+)(?:\s*,)?\s+(\d{4})(?!\d)", lowered)
+    if not match:
+        match = re.search(r"\b([a-z.]+)\s+(\d{1,2})(?:,|\s)\s*(\d{4})(?!\d)", lowered)
+        if match:
+            month_name, day, year = match.groups()
+        else:
+            return None
+    else:
+        day, month_name, year = match.groups()
+    month = MONTHS.get(month_name.rstrip("."))
+    if not month:
+        return None
+    try:
+        return iso_date(datetime(int(year), month, int(day), tzinfo=timezone.utc))
+    except ValueError:
+        return None
+
+
 def entry_date(entry: dict) -> str | None:
     struct = entry.get("published_parsed") or entry.get("updated_parsed")
     if struct:
-        return iso_date(datetime.fromtimestamp(datetime(*struct[:6], tzinfo=timezone.utc).timestamp(), timezone.utc))
+        return iso_date(datetime(*struct[:6], tzinfo=timezone.utc))
     for key in ("published", "updated", "date"):
         if entry.get(key):
-            try:
-                return iso_date(parsedate_to_datetime(entry[key]))
-            except (TypeError, ValueError):
-                pass
+            parsed = parse_date(entry[key])
+            if parsed:
+                return parsed
     return None
 
 
 def allowed_date(value: str | None) -> bool:
     if not value:
         return False
-    return datetime.fromisoformat(value).date() >= config.ARCHIVE_START
+    try:
+        return datetime.fromisoformat(value).date() >= config.ARCHIVE_START
+    except ValueError:
+        return False
 
 
-def make_article(url: str, title: str, source: str, published_at: str | None, summary: str, content: str = "") -> dict | None:
+def make_article(
+    url: str,
+    title: str,
+    source: str,
+    published_at: str | None,
+    summary: str,
+    content: str = "",
+    *,
+    source_info: dict | None = None,
+) -> dict | None:
     title = html.unescape(" ".join((title or "").split()))
     url = html.unescape((url or "").strip())
     summary = html.unescape(" ".join((summary or "").split()))[:4000]
@@ -73,6 +133,10 @@ def make_article(url: str, title: str, source: str, published_at: str | None, su
     result = classify(title, summary, content)
     if not result["relevant"]:
         return None
+    source_info = source_info or {}
+    country = source_info.get("country", "RU")
+    language = source_info.get("language", "ru")
+    scope = source_info.get("scope") or ("russia" if country == "RU" else "international")
     return {
         "url": url,
         "title": title,
@@ -82,26 +146,60 @@ def make_article(url: str, title: str, source: str, published_at: str | None, su
         "content_text": content or summary,
         "content_type": result["content_type"],
         "tags": result["tags"],
+        "country": country,
+        "language": language,
+        "scope": scope,
+        "title_ru": "",
+        "summary_ru": "",
+        "content_text_ru": "",
+        "translation_status": "not_required" if language == "ru" else "pending",
+        "translation_error": "",
     }
 
 
 class NewsParser:
     def __init__(self, db: Database):
         self.db = db
-        self.client = httpx.AsyncClient(
+        self.clients: list[tuple[str, httpx.AsyncClient]] = [("direct", self._new_client())]
+        for index, proxy_url in enumerate(config.PARSER_PROXY_URLS, 1):
+            try:
+                self.clients.append((f"proxy-{index}", self._new_client(proxy_url)))
+            except Exception as exc:
+                logger.error("Parser proxy-%s could not be initialized: %s", index, exc)
+        self.client = self.clients[0][1]
+
+    @staticmethod
+    def _new_client(proxy_url: str | None = None) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
             timeout=httpx.Timeout(25.0, connect=10.0),
             follow_redirects=True,
             limits=httpx.Limits(max_connections=6, max_keepalive_connections=3),
+            proxy=proxy_url,
+            trust_env=False,
         )
 
     async def close(self) -> None:
-        await self.client.aclose()
+        for _, client in self.clients:
+            await client.aclose()
 
-    async def get(self, url: str) -> httpx.Response:
+    async def get(self, url: str, params: dict | None = None) -> httpx.Response:
         await asyncio.sleep(config.PARSER_DELAY_SECONDS + random.uniform(0.05, 0.35))
-        response = await self.client.get(url, headers={"User-Agent": random.choice(USER_AGENTS)})
-        response.raise_for_status()
-        return response
+        last_error: Exception | None = None
+        for label, client in self.clients:
+            try:
+                response = await client.get(
+                    url,
+                    params=params,
+                    headers={"User-Agent": random.choice(USER_AGENTS), "Accept-Language": "ru,en;q=0.8"},
+                )
+                response.raise_for_status()
+                if label != "direct":
+                    logger.info("Source reached through %s: %s", label, urlparse(url).netloc)
+                return response
+            except Exception as exc:
+                last_error = exc
+                logger.debug("Request through %s failed for %s: %s", label, urlparse(url).netloc, exc)
+        raise last_error or RuntimeError(f"No request channels available for {url}")
 
     async def collect(self, backfill: bool = False) -> list[dict]:
         articles: dict[str, dict] = {}
@@ -111,23 +209,11 @@ class NewsParser:
                 if item:
                     articles.setdefault(item["url"], item)
 
-        for feed in RSS_FEEDS:
+        for source_info in SOURCES:
             try:
-                response = await self.get(feed["url"])
-                parsed = feedparser.parse(response.content)
-                items = []
-                for entry in parsed.entries:
-                    published = entry_date(entry)
-                    if published and not allowed_date(published):
-                        continue
-                    content_parts = entry.get("content", [])
-                    raw_content = "\n".join(part.get("value", "") for part in content_parts)
-                    summary = clean_html(entry.get("summary", ""))
-                    content = clean_html(raw_content) or summary
-                    items.append(make_article(entry.get("link", ""), entry.get("title", ""), feed["name"], published, summary, content))
-                add(items)
+                add(await self._collect_source(source_info, backfill))
             except Exception as exc:
-                logger.warning("RSS source failed %s: %s", feed["name"], exc)
+                logger.warning("Source failed %s: %s", source_info["name"], exc)
 
         if backfill:
             for query in SEARCH_QUERIES:
@@ -143,9 +229,161 @@ class NewsParser:
 
         unique_titles: dict[str, dict] = {}
         for article in articles.values():
-            from app.classifier import title_key
             unique_titles.setdefault(title_key(article["title"]), article)
         return sorted(unique_titles.values(), key=lambda item: item["published_at"], reverse=True)
+
+    @staticmethod
+    def _page_url(source_info: dict, page: int) -> str:
+        base = source_info["url"]
+        if "{page}" in base:
+            return base.format(page=page)
+        if page == 1:
+            return base
+        parts = urlsplit(base)
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        query["page"] = str(page)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+    async def _collect_source(self, source_info: dict, backfill: bool) -> list[dict | None]:
+        collected: list[dict | None] = []
+        max_pages = config.BACKFILL_MAX_PAGES if backfill and source_info["kind"] != "rss" else 1
+        for page in range(1, max_pages + 1):
+            response = await self.get(self._page_url(source_info, page))
+            items: list[dict | None] = []
+            old_found = False
+            feed_found = False
+            if source_info["kind"] in {"rss", "auto"}:
+                parsed = feedparser.parse(response.content)
+                feed_found = bool(parsed.entries)
+                if feed_found:
+                    items, old_found = self._feed_items(parsed, source_info)
+                elif page == 1 and source_info["kind"] == "auto":
+                    feed_url = self._discover_feed(response)
+                    if feed_url and feed_url != response.url.__str__():
+                        try:
+                            feed_response = await self.get(feed_url)
+                            parsed = feedparser.parse(feed_response.content)
+                            feed_found = bool(parsed.entries)
+                            if feed_found:
+                                items, old_found = self._feed_items(parsed, source_info)
+                        except Exception as exc:
+                            logger.info("Discovered feed failed for %s: %s", source_info["name"], exc)
+            if not feed_found:
+                items, old_found = self._html_items(response.text, source_info)
+            collected.extend(items)
+            if old_found or not items:
+                break
+        return collected
+
+    def _feed_items(self, parsed, source_info: dict) -> tuple[list[dict | None], bool]:
+        items = []
+        old_found = False
+        for entry in parsed.entries:
+            published = entry_date(entry)
+            if published and not allowed_date(published):
+                old_found = True
+                continue
+            content_parts = entry.get("content", [])
+            raw_content = "\n".join(part.get("value", "") for part in content_parts)
+            summary = clean_html(entry.get("summary", ""))
+            content = clean_html(raw_content) or summary
+            items.append(make_article(
+                entry.get("link", ""), entry.get("title", ""), source_info["name"], published,
+                summary, content, source_info=source_info,
+            ))
+        return items, old_found
+
+    @staticmethod
+    def _discover_feed(response: httpx.Response) -> str | None:
+        soup = BeautifulSoup(response.text, "html.parser")
+        for link in soup.select("link[rel~='alternate'][href]"):
+            mime = (link.get("type") or "").lower()
+            if "rss" in mime or "atom" in mime or "xml" in mime:
+                return urljoin(str(response.url), link["href"])
+        return None
+
+    def _html_items(self, text: str, source_info: dict) -> tuple[list[dict | None], bool]:
+        soup = BeautifulSoup(text, "html.parser")
+        items: list[dict | None] = []
+        seen_urls: set[str] = set()
+        old_found = False
+        base_host = urlparse(source_info["url"]).netloc.lower().removeprefix("www.")
+        for time_node in soup.select("time, [itemprop='datePublished'][content]"):
+            raw_date = time_node.get("datetime") or time_node.get("content") or time_node.get_text(" ", strip=True)
+            published = parse_date(raw_date)
+            if not published:
+                continue
+            if not allowed_date(published):
+                old_found = True
+                continue
+            selected_link, container = self._card_link(time_node, source_info["url"], base_host)
+            if not selected_link:
+                continue
+            url = urljoin(source_info["url"], selected_link.get("href", ""))
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+            title = selected_link.get_text(" ", strip=True)
+            summary = clean_html(str(container))[:1400] if container else ""
+            items.append(make_article(
+                url, title, source_info["name"], published, summary, source_info=source_info,
+            ))
+        for link in soup.select("a[href]")[:1200]:
+            if not NewsParser._eligible_link(link, source_info["url"], base_host):
+                continue
+            url = urljoin(source_info["url"], link.get("href", ""))
+            if url in seen_urls:
+                continue
+            container = link
+            published = None
+            summary = ""
+            for _ in range(6):
+                if not container.parent or container.name == "body":
+                    break
+                container = container.parent
+                summary = " ".join(container.get_text(" ", strip=True).split())[:2200]
+                published = parse_date(summary)
+                if published:
+                    break
+            if not published:
+                continue
+            if not allowed_date(published):
+                old_found = True
+                continue
+            seen_urls.add(url)
+            items.append(make_article(
+                url, link.get_text(" ", strip=True), source_info["name"], published,
+                summary[:1400], source_info=source_info,
+            ))
+        return items, old_found
+
+    @staticmethod
+    def _eligible_link(link, base_url: str, base_host: str) -> bool:
+        href = (link.get("href") or "").strip()
+        title = link.get_text(" ", strip=True)
+        if len(title) < 18 or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            return False
+        absolute = urljoin(base_url, href)
+        parsed = urlparse(absolute)
+        host = parsed.netloc.lower().removeprefix("www.")
+        if parsed.scheme not in {"http", "https"} or host != base_host:
+            return False
+        if absolute.rstrip("/") == base_url.rstrip("/"):
+            return False
+        return not re.search(r"/(?:tags?|categories?|authors?|users?|topics?|about|contacts?|privacy|policy|cookies?|login|register|members|sitemap)(?:/|$)", parsed.path, re.I)
+
+    @staticmethod
+    def _card_link(time_node, base_url: str, base_host: str):
+        container = time_node
+        for _ in range(7):
+            if not container.parent or container.name == "body":
+                break
+            container = container.parent
+            candidates = container.select("h1 a[href], h2 a[href], h3 a[href], h4 a[href]") or container.select("a[href]")
+            valid = [link for link in candidates if NewsParser._eligible_link(link, base_url, base_host)]
+            if valid:
+                return valid[0], container
+        return None, None
 
     async def _backfill_habr(self, query: str, articles: dict[str, dict]) -> None:
         for page in range(1, config.BACKFILL_MAX_PAGES + 1):
@@ -161,35 +399,31 @@ class NewsParser:
                 break
 
     async def _habr_search(self, query: str, page: int) -> list[dict | None]:
-        await asyncio.sleep(config.PARSER_DELAY_SECONDS + random.uniform(0.05, 0.35))
-        response = await self.client.get(
+        response = await self.get(
             "https://habr.com/ru/search/",
             params={"q": query, "target_type": "posts", "order": "date", "page": page},
-            headers={"User-Agent": random.choice(USER_AGENTS)},
         )
-        response.raise_for_status()
         soup = BeautifulSoup(response.text, "html.parser")
         result = []
+        source_info = {"country": "RU", "language": "ru", "scope": "russia"}
         for node in soup.select("article, .tm-articles-list__item"):
             link = node.select_one("a.tm-title__link, h2 a[href*='/post/'], h3 a[href*='/post/']")
             time_node = node.select_one("time")
             if not link or not time_node:
                 continue
-            published = time_node.get("datetime")
-            if published:
-                try:
-                    published = iso_date(datetime.fromisoformat(published.replace("Z", "+00:00")))
-                except ValueError:
-                    published = None
+            published = parse_date(time_node.get("datetime") or time_node.get_text(" ", strip=True))
             if published and not allowed_date(published):
                 return result
             summary_node = node.select_one(".article-formatted-body, .tm-article-snippet__lead, .tm-article-body")
-            result.append(make_article(urljoin("https://habr.com", link.get("href", "")), link.get_text(" ", strip=True), "Хабр — поиск", published, clean_html(str(summary_node)) if summary_node else ""))
+            result.append(make_article(
+                urljoin("https://habr.com", link.get("href", "")), link.get_text(" ", strip=True),
+                "Хабр — поиск", published, clean_html(str(summary_node)) if summary_node else "",
+                source_info=source_info,
+            ))
         return result
 
     async def _backfill_vc(self, section: str, articles: dict[str, dict]) -> None:
-        import re
-
+        source_info = {"country": "RU", "language": "ru", "scope": "russia"}
         for page in range(1, min(config.BACKFILL_MAX_PAGES, 8) + 1):
             url = f"https://vc.ru/{section}" + (f"?page={page}" if page > 1 else "")
             try:
@@ -200,11 +434,7 @@ class NewsParser:
             soup = BeautifulSoup(response.text, "html.parser")
             found = 0
             for time_node in soup.select("time[datetime]"):
-                raw_date = time_node.get("datetime", "")
-                try:
-                    published = iso_date(datetime.fromisoformat(raw_date.replace("Z", "+00:00")))
-                except ValueError:
-                    continue
+                published = parse_date(time_node.get("datetime", ""))
                 if published and not allowed_date(published):
                     return
                 container = time_node
@@ -225,10 +455,8 @@ class NewsParser:
                     continue
                 item = make_article(
                     urljoin("https://vc.ru", selected_link.get("href", "")),
-                    selected_link.get_text(" ", strip=True),
-                    f"VC.ru — {section}",
-                    published,
-                    container.get_text(" ", strip=True)[:1200],
+                    selected_link.get_text(" ", strip=True), f"VC.ru — {section}", published,
+                    container.get_text(" ", strip=True)[:1200], source_info=source_info,
                 )
                 if item:
                     articles.setdefault(item["url"], item)
