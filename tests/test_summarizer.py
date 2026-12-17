@@ -45,6 +45,18 @@ class SummarizerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("## Другие страны", result)
         self.assertNotIn("[ ]", result)
 
+    async def test_free_fallback_works_without_api_key(self):
+        articles = [{
+            "id": 1, "scope": "russia", "country": "RU", "title": "Новый стандарт", "summary": "Требования для цифровых моделей",
+            "content_text": "Текст", "source": "ДОМ.РФ", "published_at": "2026-01-01T00:00:00+00:00",
+            "url": "https://example.com/standard", "tags": [],
+        }]
+        with patch("app.summarizer.config.MOONSHOT_API_KEY", ""):
+            result = await summarize_articles(articles)
+        self.assertIn("Новый стандарт", result)
+        self.assertIn("https://example.com/standard", result)
+        self.assertIn("## Другие страны", result)
+
 
 if __name__ == "__main__":
     unittest.main()

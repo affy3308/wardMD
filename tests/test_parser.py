@@ -56,6 +56,18 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["title"], "PropTech-платформа для ЖКХ")
 
+    def test_telegram_posts_are_parsed(self):
+        parser = NewsParser.__new__(NewsParser)
+        html = """<div class='tgme_widget_message' data-post='developer/101'>
+        <div class='tgme_widget_message_text'>Единый стандарт цифровых моделей школ<br>Требования для проектирования и эксплуатации</div>
+        <a class='tgme_widget_message_date' href='https://t.me/developer/101'><time datetime='2026-12-17T10:00:00+00:00'></time></a></div>"""
+        items, old = parser._telegram_items(html, {"name": "Девелопер — Telegram", "country": "RU", "language": "ru", "scope": "russia"})
+        self.assertFalse(old)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["url"], "https://t.me/developer/101")
+        self.assertEqual(items[0]["title"], "Единый стандарт цифровых моделей школ")
+        self.assertIn("Требования", items[0]["content_text"])
+
     def test_html_cards_are_parsed(self):
         parser = NewsParser.__new__(NewsParser)
         html = """<article><h2><a href='/news/matter-sensor'>Новый Matter датчик для умного дома</a></h2>

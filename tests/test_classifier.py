@@ -14,15 +14,18 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(result["content_type"], "ux")
         self.assertIn("протоколы_и_DIY", result["tags"])
 
-    def test_unrelated_smart_contract_is_rejected(self):
-        self.assertFalse(classify("Умный контракт и криптовалюта", "Блокчейн-игра")["relevant"])
+    def test_unrelated_material_is_kept_as_miscellaneous(self):
+        result = classify("Умный контракт и криптовалюта", "Блокчейн-игра")
+        self.assertTrue(result["relevant"])
+        self.assertEqual(result["tags"], ["разное"])
 
-    def test_programming_without_property_context_is_rejected(self):
+    def test_programming_without_property_context_is_kept(self):
         result = classify(
             "Разрабатываем API и SDK для интеграции контроллера",
             "Автоматизация тестирования, hardware platform и CI для программистов",
         )
-        self.assertFalse(result["relevant"])
+        self.assertTrue(result["relevant"])
+        self.assertEqual(result["tags"], ["железо_и_датчики", "протоколы_и_DIY"])
 
     def test_proptech_bms_and_management_company_are_relevant(self):
         proptech = classify("PropTech-платформа для девелопера", "Цифровизация продаж недвижимости")
@@ -35,8 +38,10 @@ class ClassifierTests(unittest.TestCase):
         self.assertTrue(management["relevant"])
         self.assertIn("эксплуатация_и_УК", management["tags"])
 
-    def test_programming_threads_are_not_iot_protocol(self):
-        self.assertFalse(classify("Thread pools in Java", "API, SDK и автоматизация тестирования")["relevant"])
+    def test_programming_threads_remain_visible(self):
+        programming = classify("Thread pools in Java", "API, SDK и автоматизация тестирования")
+        self.assertTrue(programming["relevant"])
+        self.assertEqual(programming["tags"], ["протоколы_и_DIY"])
         self.assertTrue(classify("Thread protocol for smart home sensors", "Matter and Zigbee")["relevant"])
 
     def test_title_normalization(self):

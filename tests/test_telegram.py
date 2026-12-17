@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,32 +30,112 @@ class TelegramPollingTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.previous_token = config.TELEGRAM_BOT_TOKEN
+        self.previous_chat_id = config.TELEGRAM_CHAT_ID
         config.TELEGRAM_BOT_TOKEN = "test-token"
+        config.TELEGRAM_CHAT_ID = ""
         self.db = Database(Path(self.temp.name) / "telegram.db")
         self.sender = TelegramSender(self.db)
         self.calls = []
+        self.updates = []
 
         async def fake_api(client, method, **kwargs):
             self.calls.append((method, kwargs))
             if method == "getUpdates":
-                return FakeResponse({"ok": True, "result": [{"update_id": 100, "message": {"text": "/start", "chat": {"id": 12345, "type": "private"}}}]})
+                return FakeResponse({"ok": True, "result": self.updates})
             return FakeResponse({"ok": True, "result": {"message_id": 1}})
 
         self.sender._api = fake_api
 
     async def asyncTearDown(self):
         config.TELEGRAM_BOT_TOKEN = self.previous_token
+        config.TELEGRAM_CHAT_ID = self.previous_chat_id
         self.temp.cleanup()
 
-    async def test_start_saves_chat_and_sends_confirmation(self):
+    def save_articles(self):
+        self.db.save_articles([
+            {"url": f"https://example.com/{index}", "title": f"Материал {index}", "source": "Тест",
+             "published_at": f"2026-12-1{index}T12:00:00+00:00", "summary": "Анонс", "content_text": "Текст",
+             "content_type": "industry", "tags": []}
+            for index in range(1, 4)
+        ])
+        return [item["id"] for item in self.db.recent_for_digest(4)]
+
+    async def test_start_saves_chat_and_offers_inline_settings(self):
+        self.updates = [{"update_id": 100, "message": {"text": "/start", "chat": {"id": 12345, "type": "private"}}}]
         await self.sender.poll_once(timeout=0)
         self.assertEqual(self.db.get_setting("telegram_chat_id"), "12345")
         self.assertEqual(self.db.get_setting("telegram_update_offset"), "101")
         self.assertTrue((await self.sender.status())["chat_ready"])
         sent = [kwargs for method, kwargs in self.calls if method == "sendMessage"]
         self.assertEqual(len(sent), 1)
-        self.assertIn("WardMD подключён", sent[0]["json"]["text"])
+        self.assertIn("Настройки WardMD", sent[0]["json"]["text"])
+        self.assertIn("inline_keyboard", sent[0]["json"]["reply_markup"])
         self.assertEqual(await self.sender.discover_chat(), "12345")
+
+    async def test_callbacks_change_period_topics_scope_and_type(self):
+        callbacks = [
+            (100, "period:month"), (101, "tag:proptech_и_девелопмент"),
+            (102, "tag:домофония_и_СКУД"), (103, "scope:russia"), (104, "type:ux"),
+        ]
+        self.updates = [{
+            "update_id": update_id,
+            "callback_query": {"id": str(update_id), "data": data, "message": {"message_id": 7, "chat": {"id": 12345, "type": "private"}}},
+        } for update_id, data in callbacks]
+        await self.sender.poll_once(timeout=0)
+        preferences = self.sender.preferences("12345")
+        self.assertEqual(preferences["period"], "month")
+        self.assertEqual(preferences["tags"], ["proptech_и_девелопмент", "домофония_и_СКУД"])
+        self.assertEqual(preferences["scope"], "russia")
+        self.assertEqual(preferences["content_type"], "ux")
+        self.assertEqual(len([method for method, _ in self.calls if method == "answerCallbackQuery"]), 5)
+
+    async def test_digest_handler_gets_preferences_and_multiple_links_are_returned(self):
+        article_ids = self.save_articles()
+        self.sender.register_chat("12345")
+        preferences = self.sender.preferences("12345")
+        preferences["period"] = "month"
+        self.sender.save_preferences("12345", preferences)
+        received = []
+
+        async def digest_handler(**kwargs):
+            received.append(kwargs)
+            return {"markdown": "## Россия\n- Короткая выжимка", "article_ids": article_ids}
+
+        self.sender.digest_handler = digest_handler
+        self.updates = [{"update_id": 100, "message": {"text": "/digest", "chat": {"id": 12345, "type": "private"}}}]
+        await self.sender.poll_once(timeout=0)
+        self.assertEqual(received[0]["preferences"]["period"], "month")
+        self.assertFalse(received[0]["store"])
+        self.assertEqual(json.loads(self.db.get_setting("telegram_digest_articles:12345")), article_ids)
+        self.updates = [{"update_id": 101, "message": {"text": "ссылки 1 3", "chat": {"id": 12345, "type": "private"}}}]
+        await self.sender.poll_once(timeout=0)
+        sent = [kwargs["json"]["text"] for method, kwargs in self.calls if method == "sendMessage"]
+        self.assertTrue(any("## Материалы" in text and "1. Материал" in text for text in sent))
+        links = sent[-1]
+        self.assertIn("https://example.com/1", links)
+        self.assertIn("https://example.com/3", links)
+        self.assertNotIn("https://example.com/2", links)
+
+    async def test_automatic_delivery_uses_personal_filters_and_auto_setting(self):
+        article_ids = self.save_articles()
+        self.sender.register_chat("12345")
+        self.sender.register_chat("67890")
+        disabled = self.sender.preferences("67890")
+        disabled["auto"] = False
+        self.sender.save_preferences("67890", disabled)
+        received = []
+
+        async def digest_handler(**kwargs):
+            received.append(kwargs["preferences"])
+            return {"markdown": "Дайджест", "article_ids": article_ids[:1]}
+
+        self.sender.digest_handler = digest_handler
+        result = await self.sender.send_automatic_digests()
+        self.assertEqual(result["chats"], 1)
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0]["scope"], "all")
+        repeat = await self.sender.send_automatic_digests()
+        self.assertEqual(repeat["chats"], 0)
 
 
 if __name__ == "__main__":

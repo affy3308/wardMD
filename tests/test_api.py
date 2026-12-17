@@ -66,10 +66,21 @@ class ApiTests(unittest.TestCase):
         ])
         russian = self.client.get("/api/articles?scope=russia")
         international = self.client.get("/api/articles?scope=international")
+        combined = self.client.get("/api/articles?scope=all")
         self.assertEqual(russian.json()["total"], 1)
         self.assertEqual(international.json()["total"], 1)
+        self.assertEqual(combined.json()["total"], 2)
         self.assertEqual(international.json()["items"][0]["translation_status"], "pending")
         self.assertEqual(self.client.get("/api/articles?scope=unknown").status_code, 400)
+
+    def test_source_catalog_includes_configured_sources_with_zero_articles(self):
+        response = self.client.get("/api/sources")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["total"], len(main.SOURCES))
+        self.assertTrue(any(item["kind"] == "telegram" for item in data["items"]))
+        self.assertTrue(all("count" in item and "url" in item for item in data["items"]))
+        self.assertTrue(any(item["count"] == 0 for item in data["items"]))
 
     def test_digest_uses_recent_articles_without_read_ids(self):
         main.db.save_articles([{"url": "https://habr.com/ru/post/1/", "title": "Умный дом", "source": "Хабр", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Zigbee", "content_text": "Текст", "content_type": "industry", "tags": []}])
@@ -96,12 +107,12 @@ class AutomaticDigestTests(unittest.IsolatedAsyncioTestCase):
                     patch("app.main.parser.collect", new=AsyncMock(return_value=[article])),
                     patch("app.main.translator.translate_pending", new=AsyncMock(return_value=0)),
                     patch("app.main.summarize_articles", new=AsyncMock(return_value="## Россия\n- Новость")),
-                    patch("app.main.telegram.send_digest", new=AsyncMock(return_value=1)) as send,
+                    patch("app.main.telegram.send_automatic_digests", new=AsyncMock(return_value={"chats": 1, "messages": 1, "errors": 0})) as send,
                     patch("app.main.config.MOONSHOT_API_KEY", "test"),
                 ):
                     await main.run_parser("update")
                 self.assertEqual(main.db.get_setting("last_digest_markdown"), "## Россия\n- Новость")
-                send.assert_awaited_once_with("## Россия\n- Новость")
+                send.assert_awaited_once_with()
                 self.assertEqual(main.db.stats()["last_run"]["status"], "success")
             finally:
                 main.db = previous_db

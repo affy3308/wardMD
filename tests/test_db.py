@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.db import Database
@@ -71,14 +72,31 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(len(selected), 2)
         self.assertEqual({item["scope"] for item in selected}, {"russia", "international"})
 
-    def test_reclassification_removes_generic_programming(self):
+    def test_reclassification_preserves_generic_programming(self):
         self.db.save_articles([
             article(),
             article(2, "API и SDK для интеграции контроллера", "https://habr.com/ru/post/2/"),
         ])
         result = self.db.reclassify_existing()
-        self.assertEqual(result["removed"], 1)
-        self.assertEqual(self.db.stats()["articles"], 1)
+        self.assertEqual(result["removed"], 0)
+        self.assertEqual(self.db.stats()["articles"], 2)
+
+    def test_filtered_digest_uses_period_scope_and_multiple_tags(self):
+        now = datetime.now(timezone.utc)
+        fresh = article()
+        fresh["published_at"] = (now - timedelta(hours=2)).isoformat()
+        old = article(2, "Домофон и СКУД", "https://habr.com/ru/post/2/")
+        old["published_at"] = (now - timedelta(days=10)).isoformat()
+        old["tags"] = ["домофония_и_СКУД"]
+        foreign = foreign_article()
+        foreign["published_at"] = (now - timedelta(hours=3)).isoformat()
+        self.db.save_articles([fresh, old, foreign])
+        week = self.db.filtered_for_digest({"period": "week", "scope": "all", "tags": []})
+        self.assertEqual(len(week), 2)
+        tagged = self.db.filtered_for_digest({"period": "month", "scope": "russia", "tags": ["протоколы_и_DIY", "домофония_и_СКУД"]})
+        self.assertEqual(len(tagged), 2)
+        international = self.db.filtered_for_digest({"period": "month", "scope": "international", "tags": []})
+        self.assertEqual([item["scope"] for item in international], ["international"])
 
 
 if __name__ == "__main__":
