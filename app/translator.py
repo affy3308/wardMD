@@ -45,7 +45,7 @@ class ArticleTranslator:
         self.client = AsyncOpenAI(
             api_key=config.MOONSHOT_API_KEY,
             base_url=config.MOONSHOT_BASE_URL,
-            timeout=180.0,
+            timeout=120.0,
         ) if config.MOONSHOT_API_KEY else None
 
     async def close(self) -> None:
@@ -75,6 +75,7 @@ class ArticleTranslator:
                     {"role": "system", "content": "Ты профессиональный технический переводчик IoT, PropTech и систем безопасности."},
                     {"role": "user", "content": prompt},
                 ],
+                extra_body={"thinking": {"type": "disabled"}},
             )
         except Exception as exc:
             raise TranslationError(f"Kimi API не ответил: {exc}") from exc
@@ -87,23 +88,27 @@ class ArticleTranslator:
         result["content_text_ru"] = result["content_text_ru"][:50000]
         return result
 
+    async def _translate_and_save(self, article: dict, semaphore: asyncio.Semaphore) -> bool:
+        try:
+            async with semaphore:
+                result = await self.translate_article(article)
+            await asyncio.to_thread(
+                self.db.save_translation,
+                article["id"], result["title_ru"], result["summary_ru"], result["content_text_ru"],
+            )
+            return True
+        except Exception as exc:
+            safe_error = str(exc)
+            if config.MOONSHOT_API_KEY:
+                safe_error = safe_error.replace(config.MOONSHOT_API_KEY, "[redacted]")
+            await asyncio.to_thread(self.db.fail_translation, article["id"], safe_error)
+            logger.warning("Translation failed for article %s: %s", article["id"], safe_error)
+            return False
+
     async def translate_pending(self) -> int:
         if not self.client:
             return 0
         articles = await asyncio.to_thread(self.db.pending_translations, config.TRANSLATION_BATCH_SIZE)
-        translated = 0
-        for article in articles:
-            try:
-                result = await self.translate_article(article)
-                await asyncio.to_thread(
-                    self.db.save_translation,
-                    article["id"], result["title_ru"], result["summary_ru"], result["content_text_ru"],
-                )
-                translated += 1
-            except Exception as exc:
-                safe_error = str(exc)
-                if config.MOONSHOT_API_KEY:
-                    safe_error = safe_error.replace(config.MOONSHOT_API_KEY, "[redacted]")
-                await asyncio.to_thread(self.db.fail_translation, article["id"], safe_error)
-                logger.warning("Translation failed for article %s: %s", article["id"], safe_error)
-        return translated
+        semaphore = asyncio.Semaphore(config.TRANSLATION_CONCURRENCY)
+        results = await asyncio.gather(*(self._translate_and_save(article, semaphore) for article in articles))
+        return sum(results)

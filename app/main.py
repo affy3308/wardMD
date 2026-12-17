@@ -33,6 +33,7 @@ translator = ArticleTranslator(db)
 telegram = TelegramSender(db)
 scheduler = AsyncIOScheduler(timezone="UTC")
 parse_lock = asyncio.Lock()
+digest_lock = asyncio.Lock()
 background_tasks: set[asyncio.Task] = set()
 parser_state = {"running": False, "mode": None, "started_at": None}
 login_attempts: dict[str, list[float]] = {}
@@ -40,8 +41,8 @@ action_attempts: dict[str, list[float]] = {}
 
 
 class SummaryRequest(BaseModel):
-    ids: list[int] = Field(min_length=1, max_length=30)
-    send_telegram: bool = True
+    ids: list[int] = Field(default_factory=list, max_length=30)
+    send_telegram: bool = False
 
 
 class TelegramRequest(BaseModel):
@@ -86,6 +87,35 @@ def rate_limit(request: Request, action: str, limit: int, window_seconds: int) -
     action_attempts[key] = attempts
 
 
+async def generate_digest(*, send_telegram: bool, ids: list[int] | None = None) -> dict:
+    async with digest_lock:
+        if ids:
+            articles = await asyncio.to_thread(db.get_articles, list(dict.fromkeys(ids)))
+        else:
+            articles = await asyncio.to_thread(db.recent_for_digest, config.DIGEST_ARTICLE_COUNT)
+        if not articles:
+            raise ValueError("Нет свежих материалов для дайджеста")
+        markdown = await summarize_articles(articles)
+        generated_at = datetime.now(timezone.utc).isoformat()
+        await asyncio.to_thread(db.set_setting, "last_digest_markdown", markdown)
+        await asyncio.to_thread(db.set_setting, "last_digest_at", generated_at)
+        await asyncio.to_thread(db.set_setting, "last_digest_articles", str(len(articles)))
+        telegram_result = {"sent": False, "messages": 0, "error": ""}
+        if send_telegram:
+            try:
+                telegram_result["messages"] = await telegram.send_digest(markdown)
+                telegram_result["sent"] = True
+            except TelegramError as exc:
+                telegram_result["error"] = str(exc)
+                logger.warning("Automatic Telegram digest was not sent: %s", exc)
+        return {
+            "markdown": markdown,
+            "generated_at": generated_at,
+            "telegram": telegram_result,
+            "articles": len(articles),
+        }
+
+
 async def run_parser(mode: str) -> None:
     if parse_lock.locked():
         return
@@ -104,6 +134,15 @@ async def run_parser(mode: str) -> None:
             message = f"Собрано {found}, новых {inserted}"
             if translated:
                 message += f", переведено {translated}"
+            if inserted > 0 and config.MOONSHOT_API_KEY:
+                try:
+                    digest = await generate_digest(send_telegram=True)
+                    message += f", дайджест из {digest['articles']} материалов готов"
+                    if digest["telegram"]["sent"]:
+                        message += " и отправлен в Telegram"
+                except Exception as exc:
+                    logger.exception("Automatic digest failed; collected articles are preserved")
+                    message += ", дайджест временно недоступен"
             await asyncio.to_thread(db.finish_run, run_id, "success", found, inserted, message)
             logger.info("Parser finished mode=%s found=%s inserted=%s translated=%s", mode, found, inserted, translated)
         except Exception as exc:
@@ -111,6 +150,16 @@ async def run_parser(mode: str) -> None:
             await asyncio.to_thread(db.finish_run, run_id, "error", 0, 0, str(exc))
         finally:
             parser_state.update(running=False, mode=None, started_at=None)
+
+
+async def resume_ai_work() -> None:
+    try:
+        translated = await translator.translate_pending()
+        has_digest = bool(await asyncio.to_thread(db.get_setting, "last_digest_markdown"))
+        if config.MOONSHOT_API_KEY and (translated > 0 or not has_digest):
+            await generate_digest(send_telegram=True)
+    except Exception:
+        logger.exception("Background AI recovery failed")
 
 
 def start_background_parser(mode: str) -> None:
@@ -129,6 +178,10 @@ async def lifespan(_: FastAPI):
         task.add_done_callback(background_tasks.discard)
     if await asyncio.to_thread(db.is_empty):
         start_background_parser("backfill")
+    elif config.MOONSHOT_API_KEY:
+        task = asyncio.create_task(resume_ai_work())
+        background_tasks.add(task)
+        task.add_done_callback(background_tasks.discard)
     yield
     scheduler.shutdown(wait=False)
     for task in list(background_tasks):
@@ -221,6 +274,7 @@ async def api_status():
             "international": sum(item["scope"] == "international" for item in SOURCES),
         },
         "telegram": await telegram.status(),
+        "digest_at": await asyncio.to_thread(db.get_setting, "last_digest_at"),
         "site_url": config.WARDMD_URL,
     }
 
@@ -272,25 +326,25 @@ async def api_refresh(request: Request):
     return JSONResponse({"started": True, "mode": mode}, status_code=202)
 
 
+@app.get("/api/digest", dependencies=[Depends(require_user)])
+async def api_digest():
+    markdown = await asyncio.to_thread(db.get_setting, "last_digest_markdown")
+    if not markdown:
+        raise HTTPException(404, "Дайджест ещё не сформирован")
+    generated_at = await asyncio.to_thread(db.get_setting, "last_digest_at")
+    articles = int(await asyncio.to_thread(db.get_setting, "last_digest_articles", "0") or 0)
+    return {"markdown": markdown, "generated_at": generated_at, "articles": articles}
+
+
 @app.post("/api/summarize", dependencies=[Depends(require_user)])
 async def api_summarize(request: Request, payload: SummaryRequest):
     rate_limit(request, "summarize", 5, 600)
-    ids = list(dict.fromkeys(payload.ids))
-    articles = await asyncio.to_thread(db.get_articles, ids)
-    if not articles:
-        raise HTTPException(404, "Статьи не найдены")
     try:
-        markdown = await summarize_articles(articles)
+        return await generate_digest(send_telegram=payload.send_telegram, ids=payload.ids)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
     except SummaryUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
-    telegram_result = {"sent": False, "messages": 0, "error": ""}
-    if payload.send_telegram:
-        try:
-            telegram_result["messages"] = await telegram.send_digest(markdown)
-            telegram_result["sent"] = True
-        except TelegramError as exc:
-            telegram_result["error"] = str(exc)
-    return {"markdown": markdown, "telegram": telegram_result, "articles": len(articles)}
 
 
 @app.post("/api/telegram/send", dependencies=[Depends(require_user)])

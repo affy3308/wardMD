@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,22 @@ class FakeCompletions:
         if self.error:
             raise RuntimeError("temporary API failure")
         content = '```json\n{"title_ru":"Датчик Matter","summary_ru":"Датчик Thread","content_text_ru":"Полный русский текст"}\n```'
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+
+class ConcurrentCompletions:
+    def __init__(self):
+        self.active = 0
+        self.max_active = 0
+        self.requests = []
+
+    async def create(self, **kwargs):
+        self.requests.append(kwargs)
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        await asyncio.sleep(0.02)
+        self.active -= 1
+        content = '{"title_ru":"Перевод","summary_ru":"Анонс","content_text_ru":"Текст"}'
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
@@ -63,6 +80,21 @@ class TranslatorTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_key_leaves_article_pending(self):
         self.assertEqual(await self.translator.translate_pending(), 0)
         self.assertEqual(self.db.get_articles([1])[0]["translation_status"], "pending")
+
+    async def test_translation_is_parallel_but_bounded_and_disables_thinking(self):
+        articles = []
+        for index in range(2, 6):
+            item = foreign_article()
+            item["url"] = f"https://example.com/matter-{index}"
+            item["title"] = f"Matter sensor {index} for smart homes"
+            articles.append(item)
+        self.db.save_articles(articles)
+        completions = ConcurrentCompletions()
+        self.translator.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+        with patch("app.translator.config.TRANSLATION_CONCURRENCY", 2):
+            self.assertEqual(await self.translator.translate_pending(), 5)
+        self.assertEqual(completions.max_active, 2)
+        self.assertTrue(all(request["extra_body"] == {"thinking": {"type": "disabled"}} for request in completions.requests))
 
 
 if __name__ == "__main__":

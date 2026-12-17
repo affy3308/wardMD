@@ -62,6 +62,9 @@
         <span class="filter-label">Категории</span>
         <div class="tag-filter" id="tag-filter">
           <button type="button" data-tag="" class="active">Все категории</button>
+          <button type="button" data-tag="proptech_и_девелопмент">#proptech_и_девелопмент</button>
+          <button type="button" data-tag="умные_здания_и_BMS">#умные_здания_и_BMS</button>
+          <button type="button" data-tag="эксплуатация_и_УК">#эксплуатация_и_УК</button>
           <button type="button" data-tag="железо_и_датчики">#железо_и_датчики</button>
           <button type="button" data-tag="протоколы_и_DIY">#протоколы_и_DIY</button>
           <button type="button" data-tag="домофония_и_СКУД">#домофония_и_СКУД</button>
@@ -100,10 +103,10 @@
     <aside class="insights" aria-label="Дайджест и источники">
       <section class="digest-panel">
         <span class="eyebrow">03 / ИИ-ДАЙДЖЕСТ</span>
-        <h2>Из прочитанного —<br>в рабочую выжимку</h2>
-        <p>Открывайте оригиналы или отмечайте материалы вручную. Kimi выделит игроков и боли, а мировой опыт покажет отдельным блоком.</p>
-        <div class="read-meter"><strong id="read-count">0</strong><span>прочитано<br>в этом браузере</span></div>
-        <button class="button button-primary wide" id="summarize-button" type="button" disabled>Сформировать саммари</button>
+        <h2>Свежие новости —<br>в короткую выжимку</h2>
+        <p>Дайджест формируется автоматически после сбора новых материалов. Мировой опыт всегда показан отдельным блоком.</p>
+        <div class="read-meter"><strong id="read-count">0</strong><span>прочитано в браузере<br>на дайджест не влияет</span></div>
+        <button class="button button-primary wide" id="summarize-button" type="button" disabled>Открыть дайджест</button>
         <p class="config-warning" id="ai-warning" hidden>Для перевода иностранных материалов и саммари нужен ключ Kimi API в серверных настройках.</p>
         <div class="telegram-status" id="telegram-status">
           <span class="status-dot"></span>
@@ -125,13 +128,13 @@
   </main>
 
   <div class="mobile-digest" id="mobile-digest" hidden>
-    <span><b id="mobile-read-count">0</b> прочитано</span>
-    <button class="button button-primary" id="mobile-summarize" type="button">Саммари</button>
+    <span>Автодайджест<br>без отметок</span>
+    <button class="button button-primary" id="mobile-summarize" type="button" disabled>Дайджест</button>
   </div>
 
   <dialog class="summary-dialog" id="summary-dialog" aria-labelledby="summary-title">
     <div class="dialog-header">
-      <div><span class="eyebrow">KIMI / WARDMD</span><h2 id="summary-title">Дайджест прочитанного</h2></div>
+      <div><span class="eyebrow">KIMI / WARDMD</span><h2 id="summary-title">Краткий дайджест свежих материалов</h2></div>
       <button class="icon-button" id="close-summary" type="button" aria-label="Закрыть">×</button>
     </div>
     <div class="summary-loading" id="summary-loading" hidden><i></i><p>Анализируем материалы и формируем выводы…</p></div>

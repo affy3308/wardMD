@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -69,6 +70,41 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(international.json()["total"], 1)
         self.assertEqual(international.json()["items"][0]["translation_status"], "pending")
         self.assertEqual(self.client.get("/api/articles?scope=unknown").status_code, 400)
+
+    def test_digest_uses_recent_articles_without_read_ids(self):
+        main.db.save_articles([{"url": "https://habr.com/ru/post/1/", "title": "Умный дом", "source": "Хабр", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Zigbee", "content_text": "Текст", "content_type": "industry", "tags": []}])
+        self.assertEqual(self.client.get("/api/digest").status_code, 404)
+        with patch("app.main.summarize_articles", new=AsyncMock(return_value="## Россия\n- Свежая новость")) as summary:
+            response = self.client.post("/api/summarize", json={})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["articles"], 1)
+        self.assertFalse(response.json()["telegram"]["sent"])
+        summary.assert_awaited_once()
+        saved = self.client.get("/api/digest")
+        self.assertEqual(saved.status_code, 200)
+        self.assertIn("Свежая новость", saved.json()["markdown"])
+
+
+class AutomaticDigestTests(unittest.IsolatedAsyncioTestCase):
+    async def test_new_articles_trigger_digest_and_telegram(self):
+        with tempfile.TemporaryDirectory() as temp:
+            previous_db = main.db
+            main.db = main.Database(Path(temp) / "auto.db")
+            try:
+                article = {"url": "https://habr.com/ru/post/1/", "title": "Умный дом", "source": "Хабр", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Zigbee", "content_text": "Текст", "content_type": "industry", "tags": []}
+                with (
+                    patch("app.main.parser.collect", new=AsyncMock(return_value=[article])),
+                    patch("app.main.translator.translate_pending", new=AsyncMock(return_value=0)),
+                    patch("app.main.summarize_articles", new=AsyncMock(return_value="## Россия\n- Новость")),
+                    patch("app.main.telegram.send_digest", new=AsyncMock(return_value=1)) as send,
+                    patch("app.main.config.MOONSHOT_API_KEY", "test"),
+                ):
+                    await main.run_parser("update")
+                self.assertEqual(main.db.get_setting("last_digest_markdown"), "## Россия\n- Новость")
+                send.assert_awaited_once_with("## Россия\n- Новость")
+                self.assertEqual(main.db.stats()["last_run"]["status"], "success")
+            finally:
+                main.db = previous_db
 
 
 if __name__ == "__main__":

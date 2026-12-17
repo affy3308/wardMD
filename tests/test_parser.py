@@ -40,6 +40,18 @@ class ParserTests(unittest.TestCase):
     def test_human_readable_dates_are_supported(self):
         self.assertTrue(parse_date("17 декабря 2026, 12:30").startswith("2026-12-17"))
         self.assertTrue(parse_date("Dec 17, 2026").startswith("2026-12-17"))
+        self.assertTrue(parse_date("6th November, 2026").startswith("2026-11-06"))
+
+    def test_tilda_feed_is_parsed_and_copy_prefix_is_removed(self):
+        parser = NewsParser.__new__(NewsParser)
+        payload = {"posts": [{
+            "title": "Copy of PropTech-платформа для ЖКХ", "url": "https://example.com/proptech",
+            "published": "2026-12-11 11:12:05", "descr": "Цифровизация недвижимости", "text": "Текст",
+        }]}
+        items, old = parser._tilda_feed_items(payload, {"name": "Test", "country": "RU", "language": "ru", "scope": "russia"})
+        self.assertFalse(old)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "PropTech-платформа для ЖКХ")
 
     def test_html_cards_are_parsed(self):
         parser = NewsParser.__new__(NewsParser)

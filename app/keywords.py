@@ -1,4 +1,23 @@
 CATEGORY_KEYWORDS = {
+    "proptech_и_девелопмент": {
+        "proptech", "проптех", "contech", "контех", "property technology", "real estate tech",
+        "construction technology", "девелопер", "девелопмент", "застройщик", "цифровизация недвижимости",
+        "цифровизация строительства", "цифровая трансформация девелопера", "bim", "тим", "цифровой двойник",
+        "квартирография", "геоаналитика", "управление строительством", "технологии строительства",
+    },
+    "умные_здания_и_BMS": {
+        "умное здание", "умный офис", "smart building", "intelligent building", "digital building",
+        "connected building", "bms", "bems", "building management system", "building automation",
+        "building controls", "автоматизация здания", "диспетчеризация", "диспетчеризация здания",
+        "energy management", "facility management", "smart infrastructure", "инженерные системы здания",
+        "hvac", "умное освещение", "smart lighting", "building energy", "building operations",
+    },
+    "эксплуатация_и_УК": {
+        "эксплуатация здания", "эксплуатация жк", "эксплуатация недвижимости", "управляющая компания",
+        "управляющей компании", "управляющей организации", "property management", "facility operations",
+        "building maintenance", "заявка жителя", "аварийная заявка", "диспетчерская", "работа ук",
+        "эксплуатация мкд", "обслуживание здания", "управление объектом", "asset intelligence",
+    },
     "железо_и_датчики": {
         "контроллер", "реле", "шлюз", "датчик", "сенсор", "умный замок", "счетчик", "счётчик",
         "камера", "видеокамера", "домофон", "вызывная панель", "термостат", "терморегулятор",
@@ -9,10 +28,11 @@ CATEGORY_KEYWORDS = {
     },
     "протоколы_и_DIY": {
         "zigbee", "matter", "thread", "z-wave", "zwave", "lorawan", "lora", "modbus", "ble",
-        "bluetooth", "wi-fi", "wifi", "knх", "knx", "bacnet", "mqtt", "esphome", "home assistant",
+        "bluetooth", "wi-fi", "wifi", "knx", "bacnet", "mqtt", "esphome", "home assistant",
         "sprut.hub", "spruthub", "wiren board", "openhab", "прошивка", "api", "sdk",
         "локальное управление", "diy", "сделай сам", "автоматизация", "protocol", "firmware",
         "zigbee2mqtt", "zha", "home automation", "local control", "custom firmware", "integration",
+        "osdp", "onvif",
     },
     "домофония_и_СКУД": {
         "домофон", "домофония", "ip-домофон", "ип домофон", "скуд", "контроль доступа",
@@ -20,7 +40,7 @@ CATEGORY_KEYWORDS = {
         "турникет", "калитка", "видеонаблюдение мкд", "видеонаблюдение", "access control",
         "intercom", "door phone", "bas-ip", "bas ip", "sigur", "сиура", "мажордом",
         "smart intercom", "video intercom", "biometric", "face recognition", "video surveillance",
-        "license plate recognition", "turnstile", "smart doorbell",
+        "license plate recognition", "turnstile", "smart doorbell", "mobile credentials", "osdp",
     },
     "приложения_ЖКХ": {
         "жкх", "жку", "управляющая компания", "управляющей компании", "суперапп", "приложение жителя",
@@ -53,11 +73,28 @@ INDUSTRY_KEYWORDS = {
     "unveils", "specification", "certified", "certification", "standard", "partnership", "funding",
 }
 
-RELEVANCE_KEYWORDS = set().union(*CATEGORY_KEYWORDS.values()) | {
-    "умный дом", "умная квартира", "умное здание", "умный жилой комплекс", "умный жк", "smart home",
-    "интернет вещей", "iot", "iiot", "автоматизация здания", "автоматизация дома", "жилой комплекс",
-    "жилищные сервисы", "домовая автоматика", "квартирография", "proptech", "проптех",
-    "connected home", "home automation", "internet of things", "smart housing", "intelligent building",
+# Only subject-specific terms admit an article. Generic words such as API, SDK,
+# controller, integration and automation remain available for tagging afterwards.
+RELEVANCE_KEYWORDS = {
+    "proptech", "проптех", "contech", "контех", "property technology", "real estate tech",
+    "real estate technology", "construction technology", "цифровизация недвижимости",
+    "цифровизация строительства", "цифровизация жкх", "цифровой дом", "цифровой жк",
+    "умный дом", "умная квартира", "умное здание", "умный жилой комплекс", "умный жк",
+    "smart home", "smart apartment", "smart building", "smart city", "умный город", "intelligent building", "digital building",
+    "connected building", "smart housing", "connected home", "home automation", "building automation",
+    "bms", "bems", "building management system", "building controls", "smart infrastructure",
+    "автоматизация здания", "автоматизация дома", "домовая автоматика", "диспетчеризация",
+    "facility management", "property management", "building operations", "building maintenance",
+    "жкх", "жку", "гис жкх", "дом госуслуги", "управляющая компания", "управляющей компании",
+    "управляющая организация", "управляющей организации", "приложение жителя", "приложение для жк",
+    "жилищные сервисы", "эксплуатация мкд", "эксплуатация здания", "эксплуатация недвижимости",
+    "домофон", "домофония", "ip-домофон", "intercom", "video intercom", "door phone",
+    "вызывная панель", "скуд", "контроль доступа", "управление доступом", "access control",
+    "mobile credentials", "видеонаблюдение", "video surveillance", "турникет", "turnstile",
+    "умный замок", "smart lock", "video doorbell", "smart doorbell", "smart thermostat",
+    "zigbee", "z-wave", "zwave", "lorawan", "knx", "bacnet", "modbus",
+    "esphome", "home assistant", "sprut.hub", "spruthub", "wiren board", "openhab", "zigbee2mqtt",
+    "osdp", "onvif", "bim", "цифровой двойник", "квартирография",
 }
 
 STOP_WORDS = {
@@ -66,10 +103,10 @@ STOP_WORDS = {
 }
 
 SEARCH_QUERIES = [
-    "умный дом", "интернет вещей", "PropTech", "цифровизация ЖКХ", "умная квартира",
-    "домофон", "СКУД", "видеонаблюдение МКД", "Zigbee", "Matter Thread", "LoRaWAN",
-    "Home Assistant", "ESPHome", "Wiren Board", "Sprut.hub", "BMS диспетчеризация",
-    "приложение ЖКХ", "умное здание", "умный город", "застройщик технологии",
+    "PropTech", "цифровизация недвижимости", "цифровизация строительства", "умное здание",
+    "BMS диспетчеризация", "эксплуатация здания технологии", "приложение ЖКХ", "умный дом",
+    "умная квартира", "домофон", "СКУД", "видеонаблюдение МКД", "Zigbee", "Matter Thread",
+    "Home Assistant", "Wiren Board", "умный город", "застройщик технологии",
 ]
 
 
@@ -85,6 +122,8 @@ def source(name: str, url: str, *, country: str = "RU", language: str = "ru", ki
 
 
 SOURCES = [
+    source("PropTech.Media", "https://feeds.tildaapi.com/api/getfeed/?feeduid=768052739921&recid=546451799&size=50&slice=1&sort%5Bdate%5D=desc", kind="tilda_feed"),
+    source("Digital Developer", "https://digitaldeveloper.ru/"),
     source("Хабр — DIY", "https://habr.com/ru/rss/hubs/diy/", kind="rss"),
     source("Хабр — IoT", "https://habr.com/ru/rss/hubs/internet_of_things/", kind="rss"),
     source("Хабр — ИБ", "https://habr.com/ru/rss/hubs/infosecurity/", kind="rss"),
@@ -113,6 +152,9 @@ SOURCES = [
     source("Aqara Russia", "https://aqara.ru/feed/", kind="rss"),
     source("Яндекс — Блог Алисы", "https://alice.yandex.ru/blog"),
     source("SberDevices на Хабре", "https://habr.com/ru/rss/companies/sberdevices/", kind="rss"),
+    source("Smart Buildings Magazine", "https://smartbuildingsmagazine.com/news", country="GB", language="en"),
+    source("SecurityInfoWatch — Access Control", "https://www.securityinfowatch.com/access-identity/access-control", country="US", language="en"),
+    source("Memoori", "https://memoori.com/", country="GB", language="en"),
     source("Home Assistant", "https://www.home-assistant.io/atom.xml", country="INT", language="en", kind="rss"),
     source("Connectivity Standards Alliance", "https://csa-iot.org/newsroom/", country="US", language="en"),
     source("Hackster.io", "https://www.hackster.io/news", country="US", language="en"),

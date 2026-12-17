@@ -64,6 +64,21 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(len(pending), 1)
         self.assertEqual(pending[0]["translation_status"], "failed")
 
+    def test_recent_digest_mixes_scopes_without_read_marks(self):
+        self.db.save_articles([article(), foreign_article()])
+        selected = self.db.recent_for_digest(4)
+        self.assertEqual(len(selected), 2)
+        self.assertEqual({item["scope"] for item in selected}, {"russia", "international"})
+
+    def test_reclassification_removes_generic_programming(self):
+        self.db.save_articles([
+            article(),
+            article(2, "API и SDK для интеграции контроллера", "https://habr.com/ru/post/2/"),
+        ])
+        result = self.db.reclassify_existing()
+        self.assertEqual(result["removed"], 1)
+        self.assertEqual(self.db.stats()["articles"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -54,6 +54,7 @@ def iso_date(value: datetime | date | None) -> str | None:
 
 def parse_date(value: str | None) -> str | None:
     value = " ".join((value or "").split()).strip()
+    value = re.sub(r"(?<!\d)(\d{1,2})(?:st|nd|rd|th)(?!\w)", r"\1", value, flags=re.I)
     if not value:
         return None
     try:
@@ -122,6 +123,7 @@ def make_article(
     source_info: dict | None = None,
 ) -> dict | None:
     title = html.unescape(" ".join((title or "").split()))
+    title = re.sub(r"^(?:Copy of\s+)+", "", title, flags=re.I).strip()
     url = html.unescape((url or "").strip())
     summary = html.unescape(" ".join((summary or "").split()))[:4000]
     content = html.unescape(" ".join((content or "").split()))[:50000]
@@ -241,7 +243,7 @@ class NewsParser:
             return base
         parts = urlsplit(base)
         query = dict(parse_qsl(parts.query, keep_blank_values=True))
-        query["page"] = str(page)
+        query["slice" if source_info["kind"] == "tilda_feed" else "page"] = str(page)
         return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
     async def _collect_source(self, source_info: dict, backfill: bool) -> list[dict | None]:
@@ -252,7 +254,10 @@ class NewsParser:
             items: list[dict | None] = []
             old_found = False
             feed_found = False
-            if source_info["kind"] in {"rss", "auto"}:
+            if source_info["kind"] == "tilda_feed":
+                items, old_found = self._tilda_feed_items(response.json(), source_info)
+                feed_found = True
+            elif source_info["kind"] in {"rss", "auto"}:
                 parsed = feedparser.parse(response.content)
                 feed_found = bool(parsed.entries)
                 if feed_found:
@@ -290,6 +295,22 @@ class NewsParser:
             items.append(make_article(
                 entry.get("link", ""), entry.get("title", ""), source_info["name"], published,
                 summary, content, source_info=source_info,
+            ))
+        return items, old_found
+
+    def _tilda_feed_items(self, payload: dict, source_info: dict) -> tuple[list[dict | None], bool]:
+        items = []
+        old_found = False
+        for post in payload.get("posts", []):
+            published = parse_date(post.get("published") or post.get("date"))
+            if published and not allowed_date(published):
+                old_found = True
+                continue
+            summary = clean_html(post.get("descr") or post.get("text") or "")
+            content = clean_html(post.get("text") or "") or summary
+            items.append(make_article(
+                post.get("url") or post.get("directlink") or "", post.get("title", ""), source_info["name"],
+                published, summary, content, source_info=source_info,
             ))
         return items, old_found
 

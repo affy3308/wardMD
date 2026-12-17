@@ -44,13 +44,12 @@ function saveSets() {
   storage.set("wardmd:fav", [...state.favorites]);
 }
 function updateReadCount() {
-  const count = state.read.size;
-  $("#read-count").textContent = count;
-  $("#mobile-read-count").textContent = count;
-  $("#summarize-button").disabled = count === 0 || state.loading || !state.status?.ai_configured;
-  $("#mobile-summarize").disabled = count === 0 || state.loading || !state.status?.ai_configured;
-  $("#summarize-button").textContent = count ? `Сформировать саммари (${count})` : "Сформировать саммари";
-  $("#mobile-digest").hidden = count === 0;
+  $("#read-count").textContent = state.read.size;
+  const disabled = state.loading || (!state.status?.ai_configured && !state.status?.digest_at);
+  $("#summarize-button").disabled = disabled;
+  $("#mobile-summarize").disabled = disabled;
+  $("#summarize-button").textContent = "Открыть дайджест";
+  $("#mobile-digest").hidden = false;
 }
 function setRead(id, value) {
   if (value) state.read.add(id); else state.read.delete(id);
@@ -201,24 +200,30 @@ async function refresh() {
   try { const data = await api("/api/refresh", { method: "POST", body: "{}" }); showToast(data.mode === "backfill" ? "Запущен архивный сбор" : "Запущено обновление"); await loadStatus(); }
   catch (error) { showToast(error.message, true); $("#refresh-button").disabled = false; }
 }
-function openSummary() {
+function showSummary(data) {
+  state.summary = data.markdown;
+  $("#markdown-output").textContent = data.markdown;
+  const generated = data.generated_at ? ` · ${formatDate(data.generated_at)}` : "";
+  $("#summary-status").textContent = `${data.articles} материалов${generated}`;
+  $("#copy-summary").disabled = false;
+  $("#send-summary").disabled = false;
+}
+async function openSummary() {
   $("#summary-dialog").showModal();
   $("#markdown-output").textContent = "";
   $("#summary-status").textContent = "";
   $("#summary-loading").hidden = false;
   $("#copy-summary").disabled = true; $("#send-summary").disabled = true;
-  summarize();
-}
-async function summarize() {
   state.loading = true; updateReadCount();
   try {
-    const data = await api("/api/summarize", { method: "POST", body: JSON.stringify({ ids: [...state.read].slice(0, 30), send_telegram: true }) });
-    state.summary = data.markdown;
-    $("#markdown-output").textContent = data.markdown;
-    $("#summary-status").textContent = data.telegram.sent ? `Отправлено в Telegram · ${data.articles} материалов` : data.telegram.error || `${data.articles} материалов`;
-    $("#copy-summary").disabled = false; $("#send-summary").disabled = false;
+    try {
+      showSummary(await api("/api/digest"));
+    } catch (error) {
+      if (!error.message.includes("ещё не сформирован")) throw error;
+      showSummary(await api("/api/summarize", { method: "POST", body: JSON.stringify({ send_telegram: false }) }));
+    }
   } catch (error) {
-    $("#markdown-output").textContent = `Не удалось сформировать дайджест.\n\n${error.message}`;
+    $("#markdown-output").textContent = `Не удалось открыть дайджест.\n\n${error.message}`;
     $("#summary-status").textContent = "Ошибка";
   } finally {
     state.loading = false; $("#summary-loading").hidden = true; updateReadCount();
@@ -252,7 +257,7 @@ $("#scope-tabs").addEventListener("click", (event) => {
 $("#period-filter").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-period]"); if (!button) return;
   state.period = button.dataset.period; state.page = 1;
-  $$("#period-filter button").forEach((item) => item.classList.toggle("active", item === button));
+  $$("#period-filter button").forEach((button) => button.classList.toggle("active", button === event.target.closest("button[data-period]")));
   $("#month-input").hidden = state.period !== "month";
   if (state.period === "month" && !state.month) { const now = new Date(); state.month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`; $("#month-input").value = state.month; }
   loadArticles();

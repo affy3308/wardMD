@@ -28,6 +28,13 @@ def classify(title: str, summary: str = "", content: str = "") -> dict:
         return {"relevant": False, "content_type": "industry", "tags": []}
 
     relevant = any(_contains(haystack, phrase) for phrase in RELEVANCE_KEYWORDS)
+    if not relevant and any(_contains(haystack, phrase) for phrase in ("matter", "thread")):
+        protocol_context = (
+            "smart home", "smart building", "home automation", "умный дом", "умное здание",
+            "протокол", "protocol", "zigbee", "iot", "internet of things", "sensor", "датчик",
+            "device", "устройство", "connectivity standards alliance",
+        )
+        relevant = any(_contains(haystack, phrase) for phrase in protocol_context)
     if not relevant:
         return {"relevant": False, "content_type": "industry", "tags": []}
 
@@ -39,4 +46,4 @@ def classify(title: str, summary: str = "", content: str = "") -> dict:
     ux_score = sum(1 for phrase in UX_KEYWORDS if _contains(haystack, phrase))
     industry_score = sum(1 for phrase in INDUSTRY_KEYWORDS if _contains(haystack, phrase))
     content_type = "ux" if ux_score > industry_score else "industry"
-    return {"relevant": True, "content_type": content_type, "tags": tags or ["бизнес_и_рынок"]}
+    return {"relevant": True, "content_type": content_type, "tags": tags or ["proptech_и_девелопмент"]}

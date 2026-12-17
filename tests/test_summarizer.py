@@ -13,7 +13,7 @@ class FakeOpenAI:
 
     async def create(self, **kwargs):
         FakeOpenAI.prompt = kwargs["messages"][1]["content"]
-        content = "## 1. Игроки\nТест\n## 4. Другие страны: международный блок\nMatter"
+        content = "## Россия\n- [ ] Тест\n## Другие страны\n- Matter\n## Главный вывод\nКоротко."
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
     async def close(self):
@@ -37,11 +37,13 @@ class SummarizerTests(unittest.IsolatedAsyncioTestCase):
         ]
         with patch("app.summarizer.config.MOONSHOT_API_KEY", "test"), patch("app.summarizer.AsyncOpenAI", FakeOpenAI):
             result = await summarize_articles(articles)
-        self.assertIn("## 4. Другие страны: международный блок", FakeOpenAI.prompt)
+        self.assertIn("## Другие страны", FakeOpenAI.prompt)
+        self.assertIn("220–320 слов", FakeOpenAI.prompt)
         self.assertIn("Заголовок: Обновление Matter", FakeOpenAI.prompt)
         self.assertIn("Текст: Переведённый текст", FakeOpenAI.prompt)
         self.assertIn("# МЕЖДУНАРОДНЫЕ МАТЕРИАЛЫ", FakeOpenAI.prompt)
-        self.assertIn("международный блок", result)
+        self.assertIn("## Другие страны", result)
+        self.assertNotIn("[ ]", result)
 
 
 if __name__ == "__main__":

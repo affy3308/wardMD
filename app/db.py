@@ -3,7 +3,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.classifier import title_key
+from app.classifier import classify, title_key
 
 
 def utc_now() -> str:
@@ -198,6 +198,54 @@ class Database:
                 f"SELECT * FROM articles WHERE id IN ({placeholders}) ORDER BY published_at DESC", ids
             ).fetchall()
         return [self._article(row) for row in rows]
+
+    def recent_for_digest(self, limit: int = 12) -> list[dict]:
+        limit = max(4, min(20, limit))
+        russian_limit = max(1, round(limit * 0.65))
+        international_limit = max(1, limit - russian_limit)
+        with self.connect() as connection:
+            russian = connection.execute(
+                "SELECT * FROM articles WHERE scope='russia' ORDER BY published_at DESC, id DESC LIMIT ?",
+                (russian_limit,),
+            ).fetchall()
+            international = connection.execute(
+                """SELECT * FROM articles WHERE scope='international'
+                   ORDER BY published_at DESC, id DESC LIMIT ?""",
+                (international_limit,),
+            ).fetchall()
+            selected = list(russian) + list(international)
+            missing = limit - len(selected)
+            if missing > 0:
+                excluded = [row["id"] for row in selected]
+                clause = f"AND id NOT IN ({','.join('?' for _ in excluded)})" if excluded else ""
+                extra = connection.execute(
+                    f"SELECT * FROM articles WHERE 1=1 {clause} ORDER BY published_at DESC, id DESC LIMIT ?",
+                    (*excluded, missing),
+                ).fetchall()
+                selected.extend(extra)
+        selected.sort(key=lambda row: (row["published_at"], row["id"]), reverse=True)
+        return [self._article(row) for row in selected]
+
+    def reclassify_existing(self) -> dict[str, int]:
+        removed = 0
+        updated = 0
+        with self.connect() as connection:
+            rows = connection.execute("SELECT id, title, summary, content_text, content_type, tags_json FROM articles").fetchall()
+            for row in rows:
+                result = classify(row["title"], row["summary"], row["content_text"])
+                if not result["relevant"]:
+                    connection.execute("DELETE FROM articles WHERE id=?", (row["id"],))
+                    removed += 1
+                    continue
+                tags_json = json.dumps(result["tags"], ensure_ascii=False)
+                if row["content_type"] != result["content_type"] or row["tags_json"] != tags_json:
+                    connection.execute(
+                        "UPDATE articles SET content_type=?, tags_json=?, updated_at=? WHERE id=?",
+                        (result["content_type"], tags_json, utc_now(), row["id"]),
+                    )
+                    updated += 1
+            connection.commit()
+        return {"removed": removed, "updated": updated}
 
     def pending_translations(self, limit: int = 20) -> list[dict]:
         with self.connect() as connection:

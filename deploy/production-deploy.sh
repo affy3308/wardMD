@@ -56,9 +56,11 @@ PARSER_PROXY_URLS=
 PARSER_DPI_PROXY_URL=
 MOONSHOT_API_KEY=
 MOONSHOT_BASE_URL=https://api.moonshot.ai/v1
-MOONSHOT_MODEL=kimi-k3.1-pro-highspeed
+MOONSHOT_MODEL=kimi-k2.6
 TRANSLATION_BATCH_SIZE=20
-TRANSLATION_CONTENT_CHARS=12000
+TRANSLATION_CONCURRENCY=4
+TRANSLATION_CONTENT_CHARS=6000
+DIGEST_ARTICLE_COUNT=12
 TELEGRAM_BOT_TOKEN=
 TELEGRAM_CHAT_ID=
 TELEGRAM_BOT_URL=https://t.me/WrdMD_bot
@@ -74,7 +76,15 @@ import os
 from pathlib import Path
 path = Path(os.environ["ENV_FILE"])
 lines = path.read_text().splitlines()
-updates = {"PUBLIC_ACCESS": "1", "COOKIE_SECURE": "1", "WARDMD_URL": "https://wardmd.ru"}
+updates = {
+    "PUBLIC_ACCESS": "1",
+    "COOKIE_SECURE": "1",
+    "WARDMD_URL": "https://wardmd.ru",
+    "MOONSHOT_MODEL": "kimi-k2.6",
+    "TRANSLATION_CONCURRENCY": "4",
+    "TRANSLATION_CONTENT_CHARS": "6000",
+    "DIGEST_ARTICLE_COUNT": "12",
+}
 for key in ("WARDMD_APP_PASSWORD", "TELEGRAM_BOT_TOKEN", "MOONSHOT_API_KEY", "PARSER_PROXY_URLS", "PARSER_DPI_PROXY_URL"):
     if os.environ.get(key):
         updates["APP_PASSWORD" if key == "WARDMD_APP_PASSWORD" else key] = os.environ[key]
@@ -94,6 +104,10 @@ done
 for path in run.py requirements.txt index.html .env.example; do
   install -m 0644 "$SRC/$path" "$DEST/$path"
 done
+(
+  cd "$DEST"
+  "$DEST/.venv/bin/python" -c 'from app import config; from app.db import Database; print("WARDMD_RECLASSIFY", Database(config.DATABASE_PATH).reclassify_existing())'
+)
 "$DEST/.venv/bin/python" "$DEST/deploy/fetch_fonts.py" "$DEST/static/fonts"
 install -m 0644 "$SRC/deploy/wardmd.service" "/etc/systemd/system/wardmd.service"
 chown -R root:wardmd "$DEST/app" "$DEST/static" "$DEST/deploy" "$DEST/tests"
