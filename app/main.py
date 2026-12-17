@@ -295,6 +295,11 @@ async def index(request: Request):
 @app.get("/api/status", dependencies=[Depends(require_user)])
 async def api_status():
     stats = await asyncio.to_thread(db.stats)
+    raw_telegram_diagnostics = await asyncio.to_thread(db.get_setting, "telegram_source_diagnostics", "[]")
+    try:
+        telegram_diagnostics = json.loads(raw_telegram_diagnostics or "[]")
+    except (TypeError, ValueError):
+        telegram_diagnostics = []
     return {
         **stats,
         "running": parser_state["running"],
@@ -312,6 +317,7 @@ async def api_status():
             "international": sum(item["scope"] == "international" for item in SOURCES),
         },
         "telegram": await telegram.status(),
+        "telegram_source_diagnostics": telegram_diagnostics,
         "digest_at": await asyncio.to_thread(db.get_setting, "last_digest_at"),
         "digest_error": await asyncio.to_thread(db.get_setting, "last_digest_error"),
         "site_url": config.WARDMD_URL,
