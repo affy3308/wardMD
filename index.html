@@ -115,12 +115,21 @@
           <div><strong>Telegram</strong><small id="telegram-label">Проверяем подключение…</small></div>
           <a id="bot-link" href="https://t.me/WrdMD_bot" target="_blank" rel="noopener" aria-label="Открыть WardMD бота">↗</a>
         </div>
+        <button class="button wide subscription-open" id="open-subscription" type="button">Настроить подписку</button>
       </section>
       <section class="sources-panel">
         <div class="section-heading"><span>ИСТОЧНИКИ</span><span id="source-total">—</span></div>
         <div id="source-list" class="source-list"></div>
         <button class="button wide sources-open" id="open-sources" type="button">Все источники</button>
       </section>
+      <details class="quick-guide">
+        <summary>Как пользоваться <small>3 шага</small></summary>
+        <ol>
+          <li><strong>Лента.</strong> Выберите страну, период или тему; поиск ищет по заголовкам и текстам.</li>
+          <li><strong>Дайджест.</strong> Откройте короткую выжимку — ссылки ведут на оригиналы.</li>
+          <li><strong>Telegram.</strong> Настройте подписку, перейдите в бота и нажмите Start.</li>
+        </ol>
+      </details>
       <section class="legend-panel">
         <span class="eyebrow">ОБОЗНАЧЕНИЯ</span>
         <p><i class="legend industry"></i>Индустрия / железо</p>
@@ -146,6 +155,61 @@
       <span id="summary-status" role="status"></span>
       <button class="button" id="send-summary" type="button">Отправить в Telegram</button>
       <button class="button button-primary" id="copy-summary" type="button">Скопировать Markdown</button>
+    </div>
+  </dialog>
+
+  <dialog class="summary-dialog subscription-dialog" id="subscription-dialog" aria-labelledby="subscription-title">
+    <div class="dialog-header">
+      <div><span class="eyebrow">WARDMD / TELEGRAM</span><h2 id="subscription-title">Персональные дайджесты</h2></div>
+      <button class="icon-button" id="close-subscription" type="button" aria-label="Закрыть">×</button>
+    </div>
+    <form class="subscription-body" id="subscription-form">
+      <p class="subscription-intro">Выберите несколько тем и категорий. Бот будет формировать и автоматически присылать дайджест именно по этим настройкам.</p>
+      <fieldset class="subscription-group">
+        <legend>Период</legend>
+        <div class="subscription-options">
+          <label class="subscription-option"><input type="radio" name="period" value="day"><span>24 часа</span></label>
+          <label class="subscription-option"><input type="radio" name="period" value="week" checked><span>7 дней</span></label>
+          <label class="subscription-option"><input type="radio" name="period" value="month"><span>30 дней</span></label>
+          <label class="subscription-option"><input type="radio" name="period" value="all"><span>Весь архив</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="subscription-group">
+        <legend>География</legend>
+        <div class="subscription-options">
+          <label class="subscription-option"><input type="radio" name="scope" value="all" checked><span>Все страны</span></label>
+          <label class="subscription-option"><input type="radio" name="scope" value="russia"><span>Россия</span></label>
+          <label class="subscription-option"><input type="radio" name="scope" value="international"><span>Другие страны</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="subscription-group">
+        <legend>Категории <small>можно несколько</small></legend>
+        <div class="subscription-options">
+          <label class="subscription-option"><input type="checkbox" name="content_types" value="industry"><span>Индустрия и железо</span></label>
+          <label class="subscription-option"><input type="checkbox" name="content_types" value="ux"><span>Опыт людей и UX</span></label>
+        </div>
+        <p class="subscription-hint">Если ничего не выбрано, войдут все категории.</p>
+      </fieldset>
+      <fieldset class="subscription-group">
+        <legend>Темы <small>можно несколько</small></legend>
+        <div class="subscription-options">
+          <label class="subscription-option"><input type="checkbox" name="tags" value="proptech_и_девелопмент"><span>PropTech и девелопмент</span></label>
+          <label class="subscription-option"><input type="checkbox" name="tags" value="умные_здания_и_BMS"><span>Умные здания и BMS</span></label>
+          <label class="subscription-option"><input type="checkbox" name="tags" value="эксплуатация_и_УК"><span>Эксплуатация и УК</span></label>
+          <label class="subscription-option"><input type="checkbox" name="tags" value="железо_и_датчики"><span>Железо и датчики</span></label>
+          <label class="subscription-option"><input type="checkbox" name="tags" value="протоколы_и_DIY"><span>Протоколы и DIY</span></label>
+          <label class="subscription-option"><input type="checkbox" name="tags" value="домофония_и_СКУД"><span>Домофония и СКУД</span></label>
+          <label class="subscription-option"><input type="checkbox" name="tags" value="приложения_ЖКХ"><span>Приложения ЖКХ</span></label>
+          <label class="subscription-option"><input type="checkbox" name="tags" value="бизнес_и_рынок"><span>Бизнес и рынок</span></label>
+          <label class="subscription-option"><input type="checkbox" name="tags" value="разное"><span>Разное</span></label>
+        </div>
+        <p class="subscription-hint">Если ничего не выбрано, войдут все темы. При нескольких темах достаточно совпадения хотя бы с одной.</p>
+      </fieldset>
+      <label class="check-row subscription-auto"><input type="checkbox" name="auto" checked><span>Присылать дайджест автоматически после обновления источников</span></label>
+    </form>
+    <div class="dialog-actions">
+      <span id="subscription-selection" role="status">В боте нажмите Start, чтобы применить настройки.</span>
+      <a class="button button-primary" id="subscription-link" href="https://t.me/WrdMD_bot" target="_blank" rel="noopener">Перейти в бота</a>
     </div>
   </dialog>
 
