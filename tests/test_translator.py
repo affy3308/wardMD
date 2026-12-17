@@ -154,6 +154,32 @@ class TranslatorTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TranslationError):
             local.translate("Smart home")
 
+    async def test_local_model_processes_one_segment_at_a_time(self):
+        class FakeSentencePiece:
+            def encode(self, text, out_type=str):
+                return [text]
+
+            def decode(self, tokens):
+                return "Перевод"
+
+        class FakeResult:
+            hypotheses = [["Перевод"]]
+
+        class FakeModel:
+            def __init__(self):
+                self.kwargs = None
+
+            def translate_batch(self, tokenized, **kwargs):
+                self.kwargs = kwargs
+                return [FakeResult() for _ in tokenized]
+
+        local = LocalEnglishRussianTranslator(Path(self.temp.name) / "unused-model")
+        local._sentencepiece = FakeSentencePiece()
+        local._model = FakeModel()
+        self.assertEqual(local.translate("Smart building"), "Перевод")
+        self.assertEqual(local._model.kwargs["max_batch_size"], 1)
+        self.assertEqual(local._model.kwargs["beam_size"], 1)
+
     async def test_model_installer_accepts_only_complete_files(self):
         directory = Path(self.temp.name) / "model"
         self.assertFalse(model_ready(directory))
@@ -182,7 +208,9 @@ class TranslatorTests(unittest.IsolatedAsyncioTestCase):
         self.db.save_articles(articles)
         client = ConcurrentGoogleClient()
         self.translator.client = client
-        with patch("app.translator.config.TRANSLATION_CONCURRENCY", 2):
+        with patch("app.translator.config.TRANSLATION_CONCURRENCY", 2), patch(
+            "app.translator.config.TRANSLATION_BATCH_SIZE", 10
+        ):
             self.assertEqual(await self.translator.translate_pending(), 5)
         self.assertEqual(client.max_active, 2)
         self.assertTrue(all(request["params"]["tl"] == "ru" for request in client.requests))
