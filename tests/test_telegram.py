@@ -65,12 +65,20 @@ class TelegramPollingTests(unittest.IsolatedAsyncioTestCase):
         await self.sender.poll_once(timeout=0)
         self.assertEqual(self.db.get_setting("telegram_chat_id"), "12345")
         self.assertEqual(self.db.get_setting("telegram_update_offset"), "101")
-        self.assertTrue((await self.sender.status())["chat_ready"])
+        status = await self.sender.status()
+        self.assertTrue(status["chat_ready"])
+        self.assertEqual(status["poll_error"], "")
+        self.assertTrue(status["last_poll_success_at"])
         sent = [kwargs for method, kwargs in self.calls if method == "sendMessage"]
         self.assertEqual(len(sent), 1)
         self.assertIn("Настройки WardMD", sent[0]["json"]["text"])
         self.assertIn("inline_keyboard", sent[0]["json"]["reply_markup"])
         self.assertEqual(await self.sender.discover_chat(), "12345")
+
+    async def test_telegram_error_is_redacted(self):
+        message = self.sender._safe_error(RuntimeError("request to bot test-token failed"))
+        self.assertNotIn("test-token", message)
+        self.assertIn("[redacted]", message)
 
     async def test_callbacks_change_period_topics_scope_and_type(self):
         callbacks = [
