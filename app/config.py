@@ -32,6 +32,7 @@ if not DATABASE_PATH.is_absolute():
     DATABASE_PATH = BASE_DIR / DATABASE_PATH
 DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
 
+PUBLIC_ACCESS = _bool("PUBLIC_ACCESS", True)
 APP_PASSWORD = os.getenv("APP_PASSWORD", "wardmd-local")
 SESSION_SECRET = os.getenv("SESSION_SECRET", "wardmd-local-session-secret-change-me")
 COOKIE_SECURE = _bool("COOKIE_SECURE", False)

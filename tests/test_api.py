@@ -10,22 +10,43 @@ from app import main
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        self.previous_public_access = main.config.PUBLIC_ACCESS
+        main.config.PUBLIC_ACCESS = True
+        main.action_attempts.clear()
         main.db = main.Database(Path(self.temp.name) / "api.db")
         self.client = TestClient(main.app)
 
     def tearDown(self):
         self.client.close()
+        main.config.PUBLIC_ACCESS = self.previous_public_access
         self.temp.cleanup()
 
-    def test_api_requires_login(self):
+    def test_public_home_and_api_do_not_require_login(self):
+        home = self.client.get("/")
+        self.assertEqual(home.status_code, 200)
+        self.assertIn("WardMD", home.text)
+        status = self.client.get("/api/status")
+        self.assertEqual(status.status_code, 200)
+        self.assertTrue(status.json()["public_access"])
+        login = self.client.get("/login", follow_redirects=False)
+        self.assertEqual(login.status_code, 303)
+        self.assertEqual(login.headers["location"], "/")
+
+    def test_api_requires_login_in_private_mode(self):
+        main.config.PUBLIC_ACCESS = False
         self.assertEqual(self.client.get("/api/status").status_code, 401)
+        home = self.client.get("/", follow_redirects=False)
+        self.assertEqual(home.status_code, 303)
+        self.assertEqual(home.headers["location"], "/login")
 
     def test_wrong_password_has_feedback(self):
+        main.config.PUBLIC_ACCESS = False
         response = self.client.post("/login", data={"password": "wrong"})
         self.assertEqual(response.status_code, 401)
         self.assertIn("Неверный пароль", response.text)
 
     def test_login_and_article_filters(self):
+        main.config.PUBLIC_ACCESS = False
         main.db.save_articles([{"url": "https://habr.com/ru/post/1/", "title": "Умный дом", "source": "Хабр", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Zigbee", "content_text": "Текст", "content_type": "industry", "tags": ["железо_и_датчики"]}])
         response = self.client.post("/login", data={"password": main.config.APP_PASSWORD}, follow_redirects=False)
         self.assertEqual(response.status_code, 303)
@@ -42,7 +63,6 @@ class ApiTests(unittest.TestCase):
             {"url": "https://habr.com/ru/post/1/", "title": "Умный дом", "source": "Хабр", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Zigbee", "content_text": "Текст", "content_type": "industry", "tags": []},
             {"url": "https://example.com/matter", "title": "Matter for smart homes", "source": "CSA", "published_at": "2026-05-11T12:00:00+00:00", "summary": "Thread", "content_text": "Text", "content_type": "industry", "tags": [], "country": "US", "language": "en", "scope": "international"},
         ])
-        self.client.post("/login", data={"password": main.config.APP_PASSWORD})
         russian = self.client.get("/api/articles?scope=russia")
         international = self.client.get("/api/articles?scope=international")
         self.assertEqual(russian.json()["total"], 1)
