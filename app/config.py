@@ -15,6 +15,18 @@ def _bool(name: str, default: bool = False) -> bool:
     return os.getenv(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _proxy_urls() -> list[str]:
+    values = []
+    for item in os.getenv("PARSER_PROXY_URLS", "").split(","):
+        item = item.strip()
+        if item and item not in values:
+            values.append(item)
+    dpi_endpoint = os.getenv("PARSER_DPI_PROXY_URL", "").strip()
+    if dpi_endpoint and dpi_endpoint not in values:
+        values.append(dpi_endpoint)
+    return values
+
+
 DATABASE_PATH = Path(os.getenv("DATABASE_PATH", str(DATA_DIR / "wardmd.db")))
 if not DATABASE_PATH.is_absolute():
     DATABASE_PATH = BASE_DIR / DATABASE_PATH
@@ -25,11 +37,14 @@ SESSION_SECRET = os.getenv("SESSION_SECRET", "wardmd-local-session-secret-change
 COOKIE_SECURE = _bool("COOKIE_SECURE", False)
 ARCHIVE_START = date.fromisoformat(os.getenv("ARCHIVE_START", "2026-01-01"))
 FETCH_INTERVAL_HOURS = max(1, int(os.getenv("FETCH_INTERVAL_HOURS", "2")))
-PARSER_DELAY_SECONDS = max(0.2, float(os.getenv("PARSER_DELAY_SECONDS", "0.8")))
+PARSER_DELAY_SECONDS = max(0.0, float(os.getenv("PARSER_DELAY_SECONDS", "0.8")))
 BACKFILL_MAX_PAGES = max(1, int(os.getenv("BACKFILL_MAX_PAGES", "12")))
+PARSER_PROXY_URLS = _proxy_urls()
 MOONSHOT_API_KEY = os.getenv("MOONSHOT_API_KEY", "")
 MOONSHOT_BASE_URL = os.getenv("MOONSHOT_BASE_URL", "https://api.moonshot.ai/v1")
 MOONSHOT_MODEL = os.getenv("MOONSHOT_MODEL", "kimi-k3.1-pro-highspeed")
+TRANSLATION_BATCH_SIZE = max(1, min(50, int(os.getenv("TRANSLATION_BATCH_SIZE", "20"))))
+TRANSLATION_CONTENT_CHARS = max(2000, min(30000, int(os.getenv("TRANSLATION_CONTENT_CHARS", "12000"))))
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 TELEGRAM_BOT_URL = os.getenv("TELEGRAM_BOT_URL", "https://t.me/WrdMD_bot")
