@@ -97,6 +97,19 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(len(tagged), 2)
         international = self.db.filtered_for_digest({"period": "month", "scope": "international", "tags": []})
         self.assertEqual([item["scope"] for item in international], ["international"])
+        both_types = self.db.filtered_for_digest({
+            "period": "month", "scope": "all", "tags": [],
+            "content_types": ["industry", "ux"],
+        })
+        self.assertEqual(len(both_types), 3)
+        industry_only = self.db.filtered_for_digest({
+            "period": "month", "scope": "all", "tags": [], "content_types": ["industry"],
+        })
+        self.assertEqual({item["content_type"] for item in industry_only}, {"industry"})
+        legacy_ux = self.db.filtered_for_digest({
+            "period": "month", "scope": "all", "tags": [], "content_type": "ux",
+        })
+        self.assertEqual({item["content_type"] for item in legacy_ux}, {"ux"})
 
 
 if __name__ == "__main__":

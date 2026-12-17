@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from app.parser import NewsParser, make_article, parse_date
+from app.keywords import SOURCES
+from app.parser import NewsParser, diagnostic_url, make_article, parse_date
 from deploy.diagnose_telegram import inspect_response
 from deploy.fetch_fonts import FONT_NAMES, install_fonts
 
@@ -23,6 +24,12 @@ class FakeClient:
 
 
 class ParserTests(unittest.TestCase):
+    def test_diagnostic_url_removes_credentials_and_query(self):
+        self.assertEqual(
+            diagnostic_url("https://user:secret@example.com/feed?token=secret"),
+            "https://example.com/feed",
+        )
+
     def test_archive_start_is_enforced(self):
         old = make_article("https://habr.com/ru/post/1/", "Умный дом", "Хабр", "2025-12-31T23:59:00+00:00", "Zigbee")
         self.assertIsNone(old)
@@ -90,6 +97,92 @@ class ParserTests(unittest.TestCase):
         self.assertFalse(old)
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["url"], "https://example.com/news/matter-sensor")
+
+    def test_official_proptech_company_sites_are_polled(self):
+        expected = {
+            "Домиленд": "https://domyland.ru/news",
+            "Ujin": "https://ujin.tech/feed/",
+            "Profitbase": "https://blog.profitbase.ru/rss/",
+            "Диспетчер 24 / OICO": "https://ds24.ru/news/update/",
+            "Becar": "https://becar.pro/news/",
+        }
+        catalog = {item["name"]: item for item in SOURCES}
+        for name, url in expected.items():
+            self.assertEqual(catalog[name]["url"], url)
+            self.assertEqual(catalog[name]["scope"], "russia")
+
+    def test_smart_home_operators_and_regional_players_are_polled(self):
+        expected = {
+            "Ростелеком — Telegram": "https://t.me/s/rostelecomofficial",
+            "Дом.ру — Telegram": "https://t.me/s/domru_official",
+            "Уфанет — Telegram": "https://t.me/s/ufanet_official",
+            "РосДомофон — блог": "https://rosdomofon.com/blogs",
+            "РосДомофон — Telegram": "https://t.me/s/rosdomofon",
+            "RamNet — новости": "https://ramnet.ru/o-kompanii/novosti/",
+            "Телевокс — новости": "https://televox.online/novosti/",
+            "Орион телеком — Telegram": "https://t.me/s/oriontelecom",
+            "HiTE PRO — Telegram": "https://t.me/s/hitepro",
+        }
+        catalog = {item["name"]: item for item in SOURCES}
+        for name, url in expected.items():
+            self.assertEqual(catalog[name]["url"], url)
+            self.assertEqual(catalog[name]["scope"], "russia")
+        self.assertEqual(len(catalog), len(SOURCES))
+
+
+class TelegramFallbackTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.parser = NewsParser.__new__(NewsParser)
+        self.parser.telegram_diagnostics = []
+        self.source = {
+            "name": "Девелопер — Telegram", "url": "https://t.me/s/developer",
+            "country": "RU", "language": "ru", "scope": "russia", "kind": "telegram",
+        }
+        self.atom = b"""<?xml version='1.0' encoding='UTF-8'?>
+        <feed xmlns='http://www.w3.org/2005/Atom'><title>Developer Telegram</title><entry>
+        <title>Digital building platform</title><link href='https://t.me/developer/101'/>
+        <id>https://t.me/developer/101</id><updated>2026-12-17T10:00:00+00:00</updated>
+        <content type='html'>PropTech for building operations</content></entry></feed>"""
+
+    async def test_direct_telegram_success_does_not_use_fallback(self):
+        html = b"""<div class='tgme_widget_message' data-post='developer/101'>
+        <div class='tgme_widget_message_text'>Digital building platform</div>
+        <a class='tgme_widget_message_date'><time datetime='2026-12-17T10:00:00+00:00'></time></a></div>"""
+        self.parser.get = AsyncMock(return_value=httpx.Response(
+            200, request=httpx.Request("GET", self.source["url"]), content=html,
+        ))
+        items = await self.parser._collect_telegram(self.source)
+        self.assertEqual(len(items), 1)
+        self.parser.get.assert_awaited_once()
+        self.assertEqual(self.parser.telegram_diagnostics[0]["via"], "direct")
+
+    async def test_failed_direct_request_uses_rss_bridge(self):
+        self.parser.get = AsyncMock(side_effect=[
+            httpx.ConnectError("blocked"),
+            httpx.Response(
+                200, request=httpx.Request("GET", "https://rss-bridge.org/bridge01/"),
+                content=self.atom,
+            ),
+        ])
+        items = await self.parser._collect_telegram(self.source)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["url"], "https://t.me/developer/101")
+        fallback_call = self.parser.get.await_args_list[1]
+        self.assertEqual(fallback_call.kwargs["params"]["username"], "developer")
+        diagnostic = self.parser.telegram_diagnostics[0]
+        self.assertEqual(diagnostic["status"], "ok")
+        self.assertEqual(diagnostic["via"], "rss-bridge")
+        self.assertEqual(diagnostic["valid_posts"], 1)
+        self.assertIn("blocked", diagnostic["direct_error"])
+
+    async def test_failed_direct_and_fallback_requests_are_diagnosed(self):
+        self.parser.get = AsyncMock(side_effect=httpx.ConnectError("blocked"))
+        items = await self.parser._collect_telegram(self.source)
+        self.assertEqual(items, [])
+        diagnostic = self.parser.telegram_diagnostics[0]
+        self.assertEqual(diagnostic["status"], "error")
+        self.assertEqual(diagnostic["via"], "rss-bridge")
+        self.assertEqual(diagnostic["valid_posts"], 0)
 
 
 class HabrSearchTests(unittest.IsolatedAsyncioTestCase):

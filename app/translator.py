@@ -115,7 +115,12 @@ class LocalEnglishRussianTranslator:
             self._load()
             try:
                 tokenized = [self._sentencepiece.encode(segment, out_type=str) for segment in segments]
-                results = self._model.translate_batch(tokenized, beam_size=1, max_decoding_length=512)
+                results = self._model.translate_batch(
+                    tokenized,
+                    beam_size=1,
+                    max_batch_size=1,
+                    max_decoding_length=512,
+                )
                 translated = [self._sentencepiece.decode(result.hypotheses[0]) for result in results]
             except Exception as exc:
                 raise TranslationError(f"Локальный перевод не выполнен: {exc}") from exc

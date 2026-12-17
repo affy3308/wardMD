@@ -213,10 +213,18 @@ class Database:
         if scope in {"russia", "international"}:
             clauses.append("scope = ?")
             params.append(scope)
-        content_type = preferences.get("content_type", "all")
-        if content_type in {"industry", "ux"}:
-            clauses.append("content_type = ?")
-            params.append(content_type)
+        raw_content_types = preferences.get("content_types")
+        if isinstance(raw_content_types, list):
+            content_types = [
+                item for item in dict.fromkeys(raw_content_types)
+                if item in {"industry", "ux"}
+            ]
+        else:
+            legacy_type = preferences.get("content_type", "all")
+            content_types = [legacy_type] if legacy_type in {"industry", "ux"} else []
+        if content_types:
+            clauses.append(f"content_type IN ({','.join('?' for _ in content_types)})")
+            params.extend(content_types)
         tags = list(dict.fromkeys(preferences.get("tags") or []))
         if tags:
             tag_clauses = []

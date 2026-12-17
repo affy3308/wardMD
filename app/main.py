@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import hashlib
 import hmac
 import json
@@ -40,6 +41,38 @@ background_tasks: set[asyncio.Task] = set()
 parser_state = {"running": False, "mode": None, "started_at": None}
 login_attempts: dict[str, list[float]] = {}
 action_attempts: dict[str, list[float]] = {}
+ATTEMPTS_TTL_SECONDS = 600
+ATTEMPTS_MAX_KEYS = 1024
+DIGEST_FORMAT_VERSION = "2"
+
+
+def prune_attempts(store: dict[str, list[float]], now: float) -> None:
+    for key, stamps in list(store.items()):
+        recent = [stamp for stamp in stamps if now - stamp < ATTEMPTS_TTL_SECONDS]
+        if recent:
+            store[key] = recent
+        else:
+            store.pop(key, None)
+    if len(store) > ATTEMPTS_MAX_KEYS:
+        oldest = sorted(store, key=lambda key: max(store[key]))[:len(store) - ATTEMPTS_MAX_KEYS]
+        for key in oldest:
+            store.pop(key, None)
+
+
+def process_memory_status() -> dict:
+    try:
+        fields = {}
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith(("VmRSS:", "VmHWM:")):
+                name, value = line.split(":", 1)
+                fields[name] = round(int(value.strip().split()[0]) / 1024, 1)
+        return {
+            "rss_mb": fields.get("VmRSS"),
+            "peak_rss_mb": fields.get("VmHWM"),
+            "background_tasks": len(background_tasks),
+        }
+    except (FileNotFoundError, PermissionError, ValueError, IndexError):
+        return {"background_tasks": len(background_tasks)}
 
 
 class SummaryRequest(BaseModel):
@@ -81,6 +114,7 @@ def _client_key(request: Request) -> str:
 
 def rate_limit(request: Request, action: str, limit: int, window_seconds: int) -> None:
     now = time.time()
+    prune_attempts(action_attempts, now)
     key = f"{action}:{_client_key(request)}"
     attempts = [stamp for stamp in action_attempts.get(key, []) if now - stamp < window_seconds]
     if len(attempts) >= limit:
@@ -94,8 +128,26 @@ def source_catalog_fingerprint() -> str:
         {key: item[key] for key in ("name", "url", "country", "language", "kind")}
         for item in SOURCES
     ]
-    serialized = json.dumps(catalog, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    payload = {
+        "collector_version": 2,
+        "telegram_rss_bridge": config.TELEGRAM_RSS_BRIDGE_URL,
+        "catalog": catalog,
+    }
+    serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+async def store_telegram_diagnostics() -> None:
+    await asyncio.to_thread(
+        db.set_setting,
+        "telegram_source_diagnostics",
+        json.dumps(parser.telegram_diagnostics, ensure_ascii=False),
+    )
+    await asyncio.to_thread(
+        db.set_setting,
+        "telegram_source_diagnostics_at",
+        datetime.now(timezone.utc).isoformat(),
+    )
 
 
 async def generate_digest(
@@ -117,6 +169,7 @@ async def generate_digest(
             await asyncio.to_thread(db.set_setting, "last_digest_markdown", markdown)
             await asyncio.to_thread(db.set_setting, "last_digest_at", generated_at)
             await asyncio.to_thread(db.set_setting, "last_digest_articles", str(len(articles)))
+            await asyncio.to_thread(db.set_setting, "last_digest_format", DIGEST_FORMAT_VERSION)
             await asyncio.to_thread(db.set_setting, "last_digest_error", "")
         telegram_result = {"sent": False, "messages": 0, "error": ""}
         if send_telegram:
@@ -146,7 +199,10 @@ async def run_parser(mode: str) -> None:
         run_id = await asyncio.to_thread(db.start_run, mode)
         try:
             articles = await parser.collect(backfill=mode == "backfill")
+            await store_telegram_diagnostics()
             found, inserted = await asyncio.to_thread(db.save_articles, articles)
+            del articles
+            gc.collect()
             translator.db = db
             translated = 0
             try:
@@ -156,13 +212,17 @@ async def run_parser(mode: str) -> None:
             message = f"Собрано {found}, новых {inserted}"
             if translated:
                 message += f", переведено {translated}"
-            if inserted > 0:
+            digest_stale = await asyncio.to_thread(
+                db.get_setting, "last_digest_format"
+            ) != DIGEST_FORMAT_VERSION
+            if inserted > 0 or digest_stale:
                 try:
                     digest = await generate_digest(send_telegram=False)
-                    delivery = await telegram.send_automatic_digests()
                     message += f", дайджест из {digest['articles']} материалов готов"
-                    if delivery["chats"]:
-                        message += f", отправлен в {delivery['chats']} чатов Telegram"
+                    if inserted > 0:
+                        delivery = await telegram.send_automatic_digests()
+                        if delivery["chats"]:
+                            message += f", отправлен в {delivery['chats']} чатов Telegram"
                 except Exception as exc:
                     safe_error = config.safe_ai_error(exc)
                     await asyncio.to_thread(db.set_setting, "last_digest_error", safe_error[:1000])
@@ -182,7 +242,10 @@ async def resume_ai_work() -> None:
     try:
         translated = await translator.translate_pending()
         has_digest = bool(await asyncio.to_thread(db.get_setting, "last_digest_markdown"))
-        if translated > 0 or not has_digest:
+        digest_stale = await asyncio.to_thread(
+            db.get_setting, "last_digest_format"
+        ) != DIGEST_FORMAT_VERSION
+        if translated > 0 or not has_digest or digest_stale:
             await generate_digest(send_telegram=False)
     except Exception as exc:
         safe_error = config.safe_ai_error(exc)
@@ -265,6 +328,7 @@ async def login(request: Request, password: str = Form(...)):
         return RedirectResponse("/", status_code=303)
     client = _client_key(request)
     now = time.time()
+    prune_attempts(login_attempts, now)
     attempts = [stamp for stamp in login_attempts.get(client, []) if now - stamp < 300]
     if len(attempts) >= 8:
         return login_response("Слишком много попыток. Подождите 5 минут.", 429)
@@ -304,13 +368,14 @@ async def api_status():
         **stats,
         "running": parser_state["running"],
         "running_mode": parser_state["mode"],
+        "process": process_memory_status(),
         "public_access": config.PUBLIC_ACCESS,
         "archive_start": config.ARCHIVE_START.isoformat(),
         "ai_configured": bool(config.MOONSHOT_API_KEY),
         "translation_provider": "free_google_local",
         "translation_local_ready": translator.local_ready,
-        "proxy_configured": bool(config.PARSER_PROXY_URLS),
-        "proxy_channels": len(config.PARSER_PROXY_URLS),
+        "proxy_configured": bool(config.telegram_proxy_urls()),
+        "proxy_channels": len(config.telegram_proxy_urls()),
         "configured_sources": {
             "all": len(SOURCES),
             "russia": sum(item["scope"] == "russia" for item in SOURCES),
@@ -318,6 +383,9 @@ async def api_status():
         },
         "telegram": await telegram.status(),
         "telegram_source_diagnostics": telegram_diagnostics,
+        "telegram_source_diagnostics_at": await asyncio.to_thread(
+            db.get_setting, "telegram_source_diagnostics_at"
+        ),
         "digest_at": await asyncio.to_thread(db.get_setting, "last_digest_at"),
         "digest_error": await asyncio.to_thread(db.get_setting, "last_digest_error"),
         "site_url": config.WARDMD_URL,

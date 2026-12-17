@@ -112,6 +112,12 @@ def allowed_date(value: str | None) -> bool:
         return False
 
 
+def diagnostic_url(value) -> str:
+    parsed = urlsplit(str(value))
+    netloc = parsed.netloc.rsplit("@", 1)[-1]
+    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+
+
 def make_article(
     url: str,
     title: str,
@@ -167,6 +173,7 @@ class NewsParser:
             except Exception as exc:
                 logger.error("Parser proxy-%s could not be initialized: %s", index, exc)
         self.client = self.clients[0][1]
+        self.telegram_diagnostics: list[dict] = []
 
     @staticmethod
     def _new_client(proxy_url: str | None = None) -> httpx.AsyncClient:
@@ -203,6 +210,7 @@ class NewsParser:
 
     async def collect(self, backfill: bool = False) -> list[dict]:
         articles: dict[str, dict] = {}
+        self.telegram_diagnostics = []
 
         def add(items: list[dict | None]) -> None:
             for item in items:
@@ -214,6 +222,14 @@ class NewsParser:
                 add(await self._collect_source(source_info, backfill))
             except Exception as exc:
                 logger.warning("Source failed %s: %s", source_info["name"], exc)
+                if source_info["kind"] == "telegram":
+                    self.telegram_diagnostics.append({
+                        "source": source_info["name"],
+                        "status": "error",
+                        "url": source_info["url"],
+                        "error_type": type(exc).__name__,
+                        "error": str(exc)[:500],
+                    })
 
         if backfill:
             for query in SEARCH_QUERIES:
@@ -245,8 +261,10 @@ class NewsParser:
         return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
     async def _collect_source(self, source_info: dict, backfill: bool) -> list[dict | None]:
+        if source_info["kind"] == "telegram":
+            return await self._collect_telegram(source_info)
         collected: list[dict | None] = []
-        max_pages = config.BACKFILL_MAX_PAGES if backfill and source_info["kind"] not in {"rss", "telegram"} else 1
+        max_pages = config.BACKFILL_MAX_PAGES if backfill and source_info["kind"] != "rss" else 1
         for page in range(1, max_pages + 1):
             response = await self.get(self._page_url(source_info, page))
             items: list[dict | None] = []
@@ -254,9 +272,6 @@ class NewsParser:
             feed_found = False
             if source_info["kind"] == "tilda_feed":
                 items, old_found = self._tilda_feed_items(response.json(), source_info)
-                feed_found = True
-            elif source_info["kind"] == "telegram":
-                items, old_found = self._telegram_items(response.text, source_info)
                 feed_found = True
             elif source_info["kind"] in {"rss", "auto"}:
                 parsed = feedparser.parse(response.content)
@@ -280,6 +295,51 @@ class NewsParser:
             if old_found or not items:
                 break
         return collected
+
+    async def _collect_telegram(self, source_info: dict) -> list[dict | None]:
+        direct_response = None
+        direct_items: list[dict | None] = []
+        direct_error = ""
+        try:
+            direct_response = await self.get(source_info["url"])
+            direct_items, _ = self._telegram_items(direct_response.text, source_info)
+            if any(item is not None for item in direct_items):
+                self._record_telegram_response(direct_response, source_info, direct_items)
+                return direct_items
+            direct_error = "Прямой ответ не содержит публикаций с датой и текстом"
+        except Exception as exc:
+            direct_error = f"{type(exc).__name__}: {str(exc)[:400]}"
+
+        if config.TELEGRAM_RSS_BRIDGE_URL:
+            channel = urlparse(source_info["url"]).path.strip("/").split("/")[-1]
+            try:
+                response = await self.get(
+                    config.TELEGRAM_RSS_BRIDGE_URL,
+                    params={
+                        "action": "display",
+                        "bridge": "Telegram",
+                        "username": channel,
+                        "format": "Atom",
+                    },
+                )
+                parsed = feedparser.parse(response.content)
+                items, _ = self._feed_items(parsed, source_info)
+                self._record_telegram_response(
+                    response, source_info, items, via="rss-bridge", parsed=parsed,
+                    direct_error=direct_error,
+                )
+                return items
+            except Exception as exc:
+                self._record_telegram_error(
+                    source_info, "rss-bridge", exc, direct_error=direct_error,
+                )
+                return []
+
+        if direct_response is not None:
+            self._record_telegram_response(direct_response, source_info, direct_items)
+        else:
+            self._record_telegram_error(source_info, "direct", RuntimeError(direct_error))
+        return direct_items
 
     def _feed_items(self, parsed, source_info: dict) -> tuple[list[dict | None], bool]:
         items = []
@@ -314,6 +374,53 @@ class NewsParser:
                 published, summary, content, source_info=source_info,
             ))
         return items, old_found
+
+    def _store_telegram_diagnostic(self, source_info: dict, **details) -> None:
+        self.telegram_diagnostics = [
+            item for item in self.telegram_diagnostics if item["source"] != source_info["name"]
+        ]
+        self.telegram_diagnostics.append({"source": source_info["name"], **details})
+
+    def _record_telegram_response(
+        self, response: httpx.Response, source_info: dict, items: list[dict | None],
+        *, via: str = "direct", parsed=None, direct_error: str = "",
+    ) -> None:
+        soup = BeautifulSoup(response.text, "html.parser") if parsed is None else None
+        valid_posts = sum(item is not None for item in items)
+        details = {
+            "status": "ok" if valid_posts else "empty",
+            "via": via,
+            "http_status": response.status_code,
+            "url": diagnostic_url(response.url),
+            "bytes": len(response.content),
+            "title": (
+                parsed.feed.get("title", "")[:160] if parsed is not None
+                else soup.title.get_text(" ", strip=True)[:160] if soup.title else ""
+            ),
+            "post_nodes": len(parsed.entries) if parsed is not None else len(soup.select(".tgme_widget_message[data-post]")),
+            "text_nodes": len(parsed.entries) if parsed is not None else len(soup.select(".tgme_widget_message_text")),
+            "valid_posts": valid_posts,
+        }
+        if direct_error:
+            details["direct_error"] = direct_error
+        self._store_telegram_diagnostic(source_info, **details)
+
+    def _record_telegram_error(
+        self, source_info: dict, via: str, error: Exception, *, direct_error: str = "",
+    ) -> None:
+        details = {
+            "status": "error",
+            "via": via,
+            "url": diagnostic_url(
+                config.TELEGRAM_RSS_BRIDGE_URL if via == "rss-bridge" else source_info["url"]
+            ),
+            "error_type": type(error).__name__,
+            "error": str(error)[:500],
+            "valid_posts": 0,
+        }
+        if direct_error:
+            details["direct_error"] = direct_error
+        self._store_telegram_diagnostic(source_info, **details)
 
     def _telegram_items(self, text: str, source_info: dict) -> tuple[list[dict | None], bool]:
         soup = BeautifulSoup(text, "html.parser")

@@ -42,12 +42,13 @@ FETCH_INTERVAL_HOURS = max(1, int(os.getenv("FETCH_INTERVAL_HOURS", "2")))
 PARSER_DELAY_SECONDS = max(0.0, float(os.getenv("PARSER_DELAY_SECONDS", "0.8")))
 BACKFILL_MAX_PAGES = max(1, int(os.getenv("BACKFILL_MAX_PAGES", "12")))
 PARSER_PROXY_URLS = _proxy_urls()
+TELEGRAM_RSS_BRIDGE_URL = os.getenv("TELEGRAM_RSS_BRIDGE_URL", "https://rss-bridge.org/bridge01/").strip()
 MOONSHOT_API_KEY = os.getenv("MOONSHOT_API_KEY", "")
 MOONSHOT_BASE_URL = os.getenv("MOONSHOT_BASE_URL", "https://api.moonshot.ai/v1")
 MOONSHOT_MODEL = os.getenv("MOONSHOT_MODEL", "kimi-k2.6")
-TRANSLATION_BATCH_SIZE = max(1, min(50, int(os.getenv("TRANSLATION_BATCH_SIZE", "10"))))
+TRANSLATION_BATCH_SIZE = max(1, min(50, int(os.getenv("TRANSLATION_BATCH_SIZE", "3"))))
 TRANSLATION_CONCURRENCY = max(1, min(8, int(os.getenv("TRANSLATION_CONCURRENCY", "1"))))
-TRANSLATION_CONTENT_CHARS = max(2000, min(30000, int(os.getenv("TRANSLATION_CONTENT_CHARS", "6000"))))
+TRANSLATION_CONTENT_CHARS = max(2000, min(30000, int(os.getenv("TRANSLATION_CONTENT_CHARS", "3000"))))
 FREE_TRANSLATION_URL = os.getenv("FREE_TRANSLATION_URL", "https://translate.google.com/translate_a/single")
 FREE_TRANSLATION_CHUNK_CHARS = max(500, min(4000, int(os.getenv("FREE_TRANSLATION_CHUNK_CHARS", "1800"))))
 FREE_TRANSLATION_DELAY_SECONDS = max(0.0, min(2.0, float(os.getenv("FREE_TRANSLATION_DELAY_SECONDS", "0.15"))))
@@ -58,7 +59,27 @@ DIGEST_ARTICLE_COUNT = max(4, min(20, int(os.getenv("DIGEST_ARTICLE_COUNT", "12"
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 TELEGRAM_BOT_URL = os.getenv("TELEGRAM_BOT_URL", "https://t.me/WrdMD_bot")
+TELEGRAM_PROXY_FILE = os.getenv(
+    "TELEGRAM_PROXY_FILE", "/opt/majordom-monitor/data/tg_proxies.txt",
+).strip()
 WARDMD_URL = os.getenv("WARDMD_URL", "http://127.0.0.1:8001").rstrip("/")
+
+
+def telegram_proxy_urls() -> list[str]:
+    values = list(PARSER_PROXY_URLS)
+    if TELEGRAM_PROXY_FILE:
+        path = Path(TELEGRAM_PROXY_FILE)
+        if not path.is_absolute():
+            path = BASE_DIR / path
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            item = line.strip()
+            if item and not item.startswith("#") and item not in values:
+                values.append(item)
+    return values
 
 
 def safe_ai_error(error: Exception) -> str:

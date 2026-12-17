@@ -4,6 +4,7 @@ CATEGORY_KEYWORDS = {
         "construction technology", "девелопер", "девелопмент", "застройщик", "цифровизация недвижимости",
         "цифровизация строительства", "цифровая трансформация девелопера", "bim", "тим", "цифровой двойник",
         "квартирография", "геоаналитика", "управление строительством", "технологии строительства",
+        "домиленд", "domyland", "ujin", "profitbase", "диспетчер 24", "oico", "becar",
     },
     "умные_здания_и_BMS": {
         "умное здание", "умный офис", "smart building", "intelligent building", "digital building",
@@ -25,6 +26,7 @@ CATEGORY_KEYWORDS = {
         "gateway", "smart lock", "camera", "meter", "esp32", "esp8266", "raspberry pi",
         "smart hub", "doorbell", "video doorbell", "motion sensor", "leak sensor", "smart switch",
         "smart thermostat", "access controller", "nvr", "connected device", "smart device",
+        "hite pro", "hite-pro", "keyway",
     },
     "протоколы_и_DIY": {
         "zigbee", "matter", "thread", "z-wave", "zwave", "lorawan", "lora", "modbus", "ble",
@@ -41,6 +43,8 @@ CATEGORY_KEYWORDS = {
         "intercom", "door phone", "bas-ip", "bas ip", "sigur", "сиура", "мажордом",
         "smart intercom", "video intercom", "biometric", "face recognition", "video surveillance",
         "license plate recognition", "turnstile", "smart doorbell", "mobile credentials", "osdp",
+        "ростелеком", "эр-телеком", "дом.ру", "уфанет", "ufanet", "росдомофон", "rosdomofon",
+        "ramnet", "рамнет", "телевокс", "televox", "орион телеком", "orion telecom",
     },
     "приложения_ЖКХ": {
         "жкх", "жку", "управляющая компания", "управляющей компании", "суперапп", "приложение жителя",
@@ -95,6 +99,10 @@ RELEVANCE_KEYWORDS = {
     "zigbee", "z-wave", "zwave", "lorawan", "knx", "bacnet", "modbus",
     "esphome", "home assistant", "sprut.hub", "spruthub", "wiren board", "openhab", "zigbee2mqtt",
     "osdp", "onvif", "bim", "цифровой двойник", "квартирография",
+    "домиленд", "domyland", "ujin", "profitbase", "диспетчер 24", "oico", "becar",
+    "ростелеком", "эр-телеком", "дом.ру", "уфанет", "ufanet", "росдомофон", "rosdomofon",
+    "ramnet", "рамнет", "телевокс", "televox", "орион телеком", "orion telecom",
+    "hite pro", "hite-pro", "keyway",
 }
 
 STOP_WORDS = {
@@ -108,6 +116,7 @@ SEARCH_QUERIES = [
     "приложение для УК", "заявки жителей", "цифровые сервисы УК", "пропуск домофон", "умный дом",
     "умная квартира", "домофон", "СКУД", "видеонаблюдение МКД", "Zigbee", "Matter Thread",
     "Home Assistant", "Wiren Board", "умный город", "застройщик технологии",
+    "РосДомофон", "Умный Дом.ру", "Уфанет умный домофон", "HiTE PRO",
 ]
 
 
@@ -125,6 +134,11 @@ def source(name: str, url: str, *, country: str = "RU", language: str = "ru", ki
 SOURCES = [
     source("PropTech.Media", "https://feeds.tildaapi.com/api/getfeed/?feeduid=768052739921&recid=546451799&size=50&slice=1&sort%5Bdate%5D=desc", kind="tilda_feed"),
     source("Digital Developer", "https://digitaldeveloper.ru/"),
+    source("Домиленд", "https://domyland.ru/news"),
+    source("Ujin", "https://ujin.tech/feed/", kind="rss"),
+    source("Profitbase", "https://blog.profitbase.ru/rss/", kind="rss"),
+    source("Диспетчер 24 / OICO", "https://ds24.ru/news/update/"),
+    source("Becar", "https://becar.pro/news/"),
     source("ПИК — Telegram", "https://t.me/s/pik_ru", kind="telegram"),
     source("ГК ФСК — Telegram", "https://t.me/s/gk_fsk", kind="telegram"),
     source("Первый ДСК — Telegram", "https://t.me/s/pervyidsk", kind="telegram"),
@@ -152,8 +166,17 @@ SOURCES = [
     source("iRidi", "https://iridi.com/ru/blog/"),
     source("Sputnik", "https://sputnik.systems/"),
     source("Уфанет", "https://ufanet.ru/news/"),
+    source("Уфанет — Telegram", "https://t.me/s/ufanet_official", kind="telegram"),
+    source("РосДомофон — блог", "https://rosdomofon.com/blogs"),
+    source("РосДомофон — Telegram", "https://t.me/s/rosdomofon", kind="telegram"),
+    source("Дом.ру — Telegram", "https://t.me/s/domru_official", kind="telegram"),
+    source("RamNet — новости", "https://ramnet.ru/o-kompanii/novosti/"),
+    source("Телевокс — новости", "https://televox.online/novosti/"),
+    source("Орион телеком — Telegram", "https://t.me/s/oriontelecom", kind="telegram"),
+    source("HiTE PRO — Telegram", "https://t.me/s/hitepro", kind="telegram"),
     source("Rubetek", "https://rubetek.com/news/"),
     source("Ростелеком — пресс-центр", "https://www.company.rt.ru/press/news_fill/"),
+    source("Ростелеком — Telegram", "https://t.me/s/rostelecomofficial", kind="telegram"),
     source("Ростелеком Ключ", "https://key.rt.ru/"),
     source("Macroscop", "https://macroscop.com/ru/news/"),
     source("Trassir", "https://trassir.ru/news/"),
