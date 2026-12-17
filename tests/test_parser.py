@@ -1,9 +1,12 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 
 from app.parser import NewsParser, make_article, parse_date
+from deploy.fetch_fonts import FONT_NAMES, install_fonts
 
 
 class FakeClient:
@@ -84,6 +87,25 @@ class ProxyFallbackTests(unittest.IsolatedAsyncioTestCase):
             await parser.get("https://example.com/feed")
         self.assertEqual(len(direct.calls), 1)
         self.assertEqual(proxy.calls, [])
+
+
+class FontInstallerTests(unittest.TestCase):
+    def test_existing_local_fonts_do_not_require_network(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            (directory / "fonts.css").write_text("local", encoding="utf-8")
+            for name in FONT_NAMES:
+                (directory / name).write_bytes(b"font")
+            with patch("deploy.fetch_fonts.download", side_effect=AssertionError("network used")):
+                install_fonts(directory)
+            self.assertEqual((directory / "fonts.css").read_text(encoding="utf-8"), "local")
+
+    def test_changed_remote_css_has_clear_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            css = b"/* latin */ @font-face { font-family: 'IBM Plex Sans'; src: local('IBM Plex Sans'); }"
+            with patch("deploy.fetch_fonts.download", return_value=css):
+                with self.assertRaisesRegex(RuntimeError, "complete Cyrillic/Latin"):
+                    install_fonts(Path(temp))
 
 
 if __name__ == "__main__":
