@@ -114,6 +114,7 @@ class ApiTests(unittest.TestCase):
         saved = self.client.get("/api/digest")
         self.assertEqual(saved.status_code, 200)
         self.assertIn("Свежая новость", saved.json()["markdown"])
+        self.assertEqual(main.db.get_setting("last_digest_format"), main.DIGEST_FORMAT_VERSION)
 
 
 class AutomaticDigestTests(unittest.IsolatedAsyncioTestCase):

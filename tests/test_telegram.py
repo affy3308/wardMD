@@ -5,7 +5,7 @@ from pathlib import Path
 
 from app import config
 from app.db import Database
-from app.telegram import TelegramSender, split_message
+from app.telegram import TelegramSender, markdown_to_telegram_html, split_message
 
 
 class TelegramTests(unittest.TestCase):
@@ -16,6 +16,16 @@ class TelegramTests(unittest.TestCase):
         self.assertTrue(all(len(chunk) <= 1000 for chunk in chunks))
         for index in range(12):
             self.assertIn(f"Абзац {index}", "\n".join(chunks))
+
+    def test_markdown_becomes_safe_html_with_clickable_links(self):
+        result = markdown_to_telegram_html(
+            "## Россия\n- **Событие.** Суть <без тегов>. [Читать](https://example.com/a?x=1&y=2)"
+        )
+        self.assertIn("<b>Россия</b>", result)
+        self.assertIn("<b>Событие.</b>", result)
+        self.assertIn("&lt;без тегов&gt;", result)
+        self.assertIn('<a href="https://example.com/a?x=1&amp;y=2">Читать</a>', result)
+        self.assertNotIn("##", result)
 
 
 class FakeResponse:
@@ -107,7 +117,7 @@ class TelegramPollingTests(unittest.IsolatedAsyncioTestCase):
 
         async def digest_handler(**kwargs):
             received.append(kwargs)
-            return {"markdown": "## Россия\n- Короткая выжимка", "article_ids": article_ids}
+            return {"markdown": "## Россия\n- **Короткая выжимка.** Суть. [Читать](https://example.com/1)", "article_ids": article_ids}
 
         self.sender.digest_handler = digest_handler
         self.updates = [{"update_id": 100, "message": {"text": "/digest", "chat": {"id": 12345, "type": "private"}}}]
@@ -118,7 +128,10 @@ class TelegramPollingTests(unittest.IsolatedAsyncioTestCase):
         self.updates = [{"update_id": 101, "message": {"text": "ссылки 1 3", "chat": {"id": 12345, "type": "private"}}}]
         await self.sender.poll_once(timeout=0)
         sent = [kwargs["json"]["text"] for method, kwargs in self.calls if method == "sendMessage"]
-        self.assertTrue(any("## Материалы" in text and "1. Материал" in text for text in sent))
+        self.assertTrue(any("<b>Материалы</b>" in text and "1. Материал" in text for text in sent))
+        self.assertTrue(any('<a href="https://example.com/1">Читать</a>' in text for text in sent))
+        html_calls = [kwargs for method, kwargs in self.calls if method == "sendMessage" and kwargs["json"].get("parse_mode") == "HTML"]
+        self.assertTrue(html_calls)
         links = sent[-1]
         self.assertIn("https://example.com/1", links)
         self.assertIn("https://example.com/3", links)

@@ -13,7 +13,7 @@ class FakeOpenAI:
 
     async def create(self, **kwargs):
         FakeOpenAI.prompt = kwargs["messages"][1]["content"]
-        content = "## Россия\n- [ ] Тест\n## Другие страны\n- Matter\n## Главный вывод\nКоротко."
+        content = "## Россия\n- [ ] **Тест.** Коротко. [Читать](https://example.com/1)\n## Другие страны\n- Matter\n## Главный вывод\nКоротко."
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
     async def close(self):
@@ -38,7 +38,8 @@ class SummarizerTests(unittest.IsolatedAsyncioTestCase):
         with patch("app.summarizer.config.MOONSHOT_API_KEY", "test"), patch("app.summarizer.AsyncOpenAI", FakeOpenAI):
             result = await summarize_articles(articles)
         self.assertIn("## Другие страны", FakeOpenAI.prompt)
-        self.assertIn("220–320 слов", FakeOpenAI.prompt)
+        self.assertIn("140–200 слов", FakeOpenAI.prompt)
+        self.assertIn("до 30 слов", FakeOpenAI.prompt)
         self.assertIn("Заголовок: Обновление Matter", FakeOpenAI.prompt)
         self.assertIn("Текст: Переведённый текст", FakeOpenAI.prompt)
         self.assertIn("# МЕЖДУНАРОДНЫЕ МАТЕРИАЛЫ", FakeOpenAI.prompt)
@@ -55,7 +56,22 @@ class SummarizerTests(unittest.IsolatedAsyncioTestCase):
             result = await summarize_articles(articles)
         self.assertIn("Новый стандарт", result)
         self.assertIn("https://example.com/standard", result)
+        self.assertIn("[Читать: ДОМ.РФ]", result)
         self.assertIn("## Другие страны", result)
+
+    async def test_fallback_is_short_and_limits_items(self):
+        articles = [{
+            "id": index, "scope": "russia", "country": "RU", "title": f"Событие {index}",
+            "summary": f"Событие {index}. " + "Подробное описание изменений и их практического смысла. " * 8,
+            "content_text": "Текст", "source": "Тест", "published_at": "2026-01-01T00:00:00+00:00",
+            "url": f"https://example.com/{index}", "tags": [],
+        } for index in range(1, 6)]
+        with patch("app.summarizer.config.MOONSHOT_API_KEY", ""):
+            result = await summarize_articles(articles)
+        self.assertEqual(result.count("[Читать:"), 3)
+        self.assertLess(len(result), 1500)
+        self.assertNotIn("Событие 4", result)
+        self.assertEqual(result.count("Подробное описание"), 6)
 
 
 if __name__ == "__main__":
