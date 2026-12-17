@@ -85,10 +85,10 @@ GitHub Actions использует `VPS_PASSWORD`, `TELEGRAM_BOT_TOKEN`, `MOONS
 
 ## Текущий статус на 2026-12-17
 
-- Последний подтверждённый стабильный production до перезагрузки VPS: commit `4a3b660740f7dab7891e97c7f4378c12f5af7f42`; 841 материал, 777 российских и 64 международных, все 64 перевода завершены, pending/failed нет.
-- Production на тот момент: 44 источника, опрос каждые 2 часа, `translation_local_ready=true`, `digest_error` пустой, `proxy_channels=0`, `telegram.configured=true`, `telegram.chat_ready=false`.
-- Прерванная запись `fetch_runs id=7` могла остаться со статусом `running`, хотя фактический `parser_state.running=false`; это не активный сбор.
-- Telegram counts на стабильном production были нулевыми для всех семи каналов. Локальная живая проверка подтвердила корректный direct parsing всех семи; при принудительном отказе direct RSS-Bridge вернул валидные публикации всех семи каналов.
-- Кандидат на следующий выпуск: code commit `773a2abe317669c7ae34c7ac92830711f140f7e3`, ветка `fix/telegram-rss-and-memory`. Он добавляет Telegram RSS-fallback, диагностику в обычном run и дополнительные ограничения памяти перевода.
-- Для кандидата пройдены 59 автотестов, compileall, shell syntax, JavaScript syntax и `git diff --check`. На VPS после перезагрузки он ещё не выкладывался.
-- Реальную привязку Telegram-чата нужно подтвердить повторным Start: на последней проверке `chat_ready=false`.
+- Production успешно обновлён через GitHub Actions run #30 из ветки `fix/telegram-rss-and-memory`, итоговый commit `943f1a21d7596f4f238f822685beb6668f01d670`. Deploy занял 36 секунд и завершился успешно.
+- Catch-up `update id=8` завершился со статусом `success`: собрано 895, добавлен 71 материал, переведено 3, сформирован дайджест из 12 материалов. Старт `2026-12-17T15:50:31Z`, завершение `2026-12-17T15:54:46Z`.
+- Production после сбора: 912 материалов, 844 российских и 68 международных; `running=false`, `translation_local_ready=true`, `digest_error` пустой. Одна иностранная публикация осталась `pending` после безопасного пакета из трёх и будет обработана следующим автоматическим циклом; ошибок перевода нет.
+- Все семь Telegram-источников дали публикации: ПИК — 7, ГК ФСК — 7, Первый ДСК — 8, STONE — 4, А101 — 6, Брусника — 10, ДОМ.РФ Тех — 12.
+- Диагностика production подтвердила причину прежних нулевых counts: direct `t.me` завершался `ConnectTimeout`. Все семь каналов успешно получены через `rss-bridge`, для каждого `status=ok`, HTTP 200 и валидные записи.
+- Для выпуска пройдены 59 автотестов, compileall, shell syntax, JavaScript syntax и `git diff --check`. Сайт и API остаются доступными после сбора, повторного тяжёлого self-test модели не было.
+- `proxy_channels=0`, `telegram.configured=true`, `telegram.chat_ready=false`. Для персональных дайджестов пользователю нужно повторно нажать Start в `@WrdMD_bot`.
