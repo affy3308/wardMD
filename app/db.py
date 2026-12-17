@@ -1,0 +1,193 @@
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+from app.classifier import title_key
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Database:
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        self.init()
+
+    def connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, timeout=30)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=NORMAL")
+        connection.execute("PRAGMA foreign_keys=ON")
+        return connection
+
+    def init(self) -> None:
+        with self.connect() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS articles (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    url TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL,
+                    title_key TEXT NOT NULL UNIQUE,
+                    source TEXT NOT NULL,
+                    published_at TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
+                    content_text TEXT NOT NULL DEFAULT '',
+                    content_type TEXT NOT NULL CHECK(content_type IN ('industry', 'ux')),
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_articles_published ON articles(published_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_articles_type ON articles(content_type, published_at DESC);
+                CREATE TABLE IF NOT EXISTS fetch_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    mode TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT,
+                    found_count INTEGER NOT NULL DEFAULT 0,
+                    inserted_count INTEGER NOT NULL DEFAULT 0,
+                    message TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                """
+            )
+
+    @staticmethod
+    def _article(row: sqlite3.Row) -> dict:
+        item = dict(row)
+        item["tags"] = json.loads(item.pop("tags_json", "[]"))
+        return item
+
+    def is_empty(self) -> bool:
+        with self.connect() as connection:
+            return connection.execute("SELECT NOT EXISTS(SELECT 1 FROM articles)").fetchone()[0] == 1
+
+    def save_articles(self, articles: list[dict]) -> tuple[int, int]:
+        inserted = 0
+        now = utc_now()
+        with self.connect() as connection:
+            for article in articles:
+                key = title_key(article["title"])
+                if not key:
+                    continue
+                cursor = connection.execute(
+                    """
+                    INSERT INTO articles(url, title, title_key, source, published_at, summary, content_text,
+                                         content_type, tags_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    (
+                        article["url"], article["title"].strip(), key, article["source"],
+                        article["published_at"], article.get("summary", ""), article.get("content_text", ""),
+                        article["content_type"], json.dumps(article.get("tags", []), ensure_ascii=False), now, now,
+                    ),
+                )
+                inserted += max(cursor.rowcount, 0)
+                if cursor.rowcount == 0:
+                    connection.execute(
+                        """UPDATE articles SET summary=?, content_text=CASE WHEN length(?) > length(content_text) THEN ? ELSE content_text END,
+                           content_type=?, tags_json=?, updated_at=? WHERE url=? OR title_key=?""",
+                        (article.get("summary", ""), article.get("content_text", ""), article.get("content_text", ""),
+                         article["content_type"], json.dumps(article.get("tags", []), ensure_ascii=False), now, article["url"], key),
+                    )
+            connection.commit()
+        return len(articles), inserted
+
+    def list_articles(self, filters: dict) -> dict:
+        clauses = ["1=1"]
+        params: list = []
+        if filters.get("from_date"):
+            clauses.append("published_at >= ?")
+            params.append(filters["from_date"])
+        if filters.get("to_date"):
+            clauses.append("published_at < ?")
+            params.append(filters["to_date"])
+        if filters.get("content_type") in {"industry", "ux"}:
+            clauses.append("content_type = ?")
+            params.append(filters["content_type"])
+        if filters.get("tag"):
+            clauses.append("EXISTS (SELECT 1 FROM json_each(articles.tags_json) WHERE json_each.value = ?)")
+            params.append(filters["tag"])
+        if filters.get("q"):
+            clauses.append("(title LIKE ? OR summary LIKE ? OR content_text LIKE ?)")
+            query = f"%{filters['q'].strip()}%"
+            params.extend((query, query, query))
+        if filters.get("ids") is not None:
+            ids = filters["ids"]
+            if not ids:
+                clauses.append("1=0")
+            else:
+                clauses.append(f"id IN ({','.join('?' for _ in ids)})")
+                params.extend(ids)
+        where = " AND ".join(clauses)
+        page = max(1, int(filters.get("page", 1)))
+        page_size = min(100, max(10, int(filters.get("page_size", 40))))
+        with self.connect() as connection:
+            total = connection.execute(f"SELECT COUNT(*) FROM articles WHERE {where}", params).fetchone()[0]
+            rows = connection.execute(
+                f"""SELECT id, url, title, source, published_at, summary, content_type, tags_json
+                    FROM articles WHERE {where}
+                    ORDER BY published_at DESC, id DESC LIMIT ? OFFSET ?""",
+                (*params, page_size, (page - 1) * page_size),
+            ).fetchall()
+        return {"items": [self._article(row) for row in rows], "total": total, "page": page, "page_size": page_size}
+
+    def get_articles(self, ids: list[int]) -> list[dict]:
+        if not ids:
+            return []
+        placeholders = ",".join("?" for _ in ids)
+        with self.connect() as connection:
+            rows = connection.execute(
+                f"SELECT * FROM articles WHERE id IN ({placeholders}) ORDER BY published_at DESC", ids
+            ).fetchall()
+        return [self._article(row) for row in rows]
+
+    def stats(self) -> dict:
+        with self.connect() as connection:
+            total = connection.execute("SELECT COUNT(*) FROM articles").fetchone()[0]
+            today = connection.execute("SELECT COUNT(*) FROM articles WHERE date(published_at)=date('now')").fetchone()[0]
+            sources = connection.execute("SELECT source, COUNT(*) AS count FROM articles GROUP BY source ORDER BY count DESC").fetchall()
+            last = connection.execute(
+                "SELECT * FROM fetch_runs ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return {
+            "articles": total,
+            "today": today,
+            "sources": [dict(row) for row in sources],
+            "last_run": dict(last) if last else None,
+        }
+
+    def start_run(self, mode: str) -> int:
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "INSERT INTO fetch_runs(mode, status, started_at) VALUES (?, 'running', ?)", (mode, utc_now())
+            )
+            return int(cursor.lastrowid)
+
+    def finish_run(self, run_id: int, status: str, found: int, inserted: int, message: str = "") -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE fetch_runs SET status=?, finished_at=?, found_count=?, inserted_count=?, message=? WHERE id=?",
+                (status, utc_now(), found, inserted, message[:4000], run_id),
+            )
+
+    def get_setting(self, key: str, default: str = "") -> str:
+        with self.connect() as connection:
+            row = connection.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )

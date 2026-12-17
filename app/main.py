@@ -1,0 +1,261 @@
+import asyncio
+import hmac
+import logging
+import secrets
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.interval import IntervalTrigger
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app import config
+from app.db import Database
+from app.parser import NewsParser
+from app.summarizer import SummaryUnavailable, summarize_articles
+from app.telegram import TelegramError, TelegramSender
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+logger = logging.getLogger("wardmd")
+BASE_DIR = Path(__file__).resolve().parent.parent
+STATIC_DIR = BASE_DIR / "static"
+
+db = Database(config.DATABASE_PATH)
+parser = NewsParser(db)
+telegram = TelegramSender(db)
+scheduler = AsyncIOScheduler(timezone="UTC")
+parse_lock = asyncio.Lock()
+background_tasks: set[asyncio.Task] = set()
+parser_state = {"running": False, "mode": None, "started_at": None}
+login_attempts: dict[str, list[float]] = {}
+
+
+class SummaryRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=30)
+    send_telegram: bool = True
+
+
+class TelegramRequest(BaseModel):
+    markdown: str = Field(min_length=1, max_length=60000)
+
+
+def _signature(expires: str) -> str:
+    return hmac.new(config.SESSION_SECRET.encode(), expires.encode(), "sha256").hexdigest()
+
+
+def _make_session() -> str:
+    expires = str(int(time.time()) + 30 * 86400)
+    return f"{expires}.{_signature(expires)}"
+
+
+def _valid_session(request: Request) -> bool:
+    token = request.cookies.get("wardmd_session", "")
+    try:
+        expires, signature = token.split(".", 1)
+        return int(expires) >= time.time() and hmac.compare_digest(signature, _signature(expires))
+    except (ValueError, TypeError):
+        return False
+
+
+def require_user(request: Request) -> None:
+    if not _valid_session(request):
+        raise HTTPException(status_code=401, detail="Требуется вход")
+
+
+async def run_parser(mode: str) -> None:
+    if parse_lock.locked():
+        return
+    async with parse_lock:
+        parser_state.update(running=True, mode=mode, started_at=datetime.now(timezone.utc).isoformat())
+        run_id = await asyncio.to_thread(db.start_run, mode)
+        try:
+            articles = await parser.collect(backfill=mode == "backfill")
+            found, inserted = await asyncio.to_thread(db.save_articles, articles)
+            await asyncio.to_thread(db.finish_run, run_id, "success", found, inserted, f"Собрано {found}, новых {inserted}")
+            logger.info("Parser finished mode=%s found=%s inserted=%s", mode, found, inserted)
+        except Exception as exc:
+            logger.exception("Parser failed")
+            await asyncio.to_thread(db.finish_run, run_id, "error", 0, 0, str(exc))
+        finally:
+            parser_state.update(running=False, mode=None, started_at=None)
+
+
+def start_background_parser(mode: str) -> None:
+    task = asyncio.create_task(run_parser(mode))
+    background_tasks.add(task)
+    task.add_done_callback(background_tasks.discard)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    scheduler.add_job(run_parser, IntervalTrigger(hours=config.FETCH_INTERVAL_HOURS), args=["update"], id="wardmd-news-update", max_instances=1, coalesce=True, replace_existing=True)
+    scheduler.start()
+    if await asyncio.to_thread(db.is_empty):
+        start_background_parser("backfill")
+    yield
+    scheduler.shutdown(wait=False)
+    for task in list(background_tasks):
+        task.cancel()
+    await parser.close()
+
+
+app = FastAPI(title="WardMD — PropTech радар", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    if config.COOKIE_SECURE:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"status": "ok"}
+
+
+def login_response(message: str = "", status_code: int = 200) -> HTMLResponse:
+    content = (STATIC_DIR / "login.html").read_text(encoding="utf-8").replace("{{ERROR}}", message)
+    return HTMLResponse(content, status_code=status_code)
+
+
+@app.get("/login")
+async def login_page(request: Request):
+    if _valid_session(request):
+        return RedirectResponse("/", status_code=303)
+    return login_response()
+
+
+@app.post("/login")
+async def login(request: Request, password: str = Form(...)):
+    forwarded = request.headers.get("x-forwarded-for", "")
+    client = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
+    now = time.time()
+    attempts = [stamp for stamp in login_attempts.get(client, []) if now - stamp < 300]
+    if len(attempts) >= 8:
+        return login_response("Слишком много попыток. Подождите 5 минут.", 429)
+    if not secrets.compare_digest(password, config.APP_PASSWORD):
+        attempts.append(now)
+        login_attempts[client] = attempts
+        return login_response("Неверный пароль. Проверьте и попробуйте снова.", 401)
+    login_attempts.pop(client, None)
+    response = RedirectResponse("/", status_code=303)
+    response.set_cookie("wardmd_session", _make_session(), max_age=30 * 86400, httponly=True, secure=config.COOKIE_SECURE, samesite="lax", path="/")
+    return response
+
+
+@app.post("/logout")
+async def logout():
+    response = RedirectResponse("/login", status_code=303)
+    response.delete_cookie("wardmd_session", path="/")
+    return response
+
+
+@app.get("/")
+async def index(request: Request):
+    if not _valid_session(request):
+        return RedirectResponse("/login", status_code=303)
+    return FileResponse(BASE_DIR / "index.html")
+
+
+@app.get("/api/status", dependencies=[Depends(require_user)])
+async def api_status():
+    stats = await asyncio.to_thread(db.stats)
+    return {
+        **stats,
+        "running": parser_state["running"],
+        "running_mode": parser_state["mode"],
+        "archive_start": config.ARCHIVE_START.isoformat(),
+        "ai_configured": bool(config.MOONSHOT_API_KEY),
+        "telegram": await telegram.status(),
+        "site_url": config.WARDMD_URL,
+    }
+
+
+@app.get("/api/articles", dependencies=[Depends(require_user)])
+async def api_articles(
+    period: str = "year",
+    month: str | None = None,
+    content_type: str = "all",
+    tag: str = "",
+    q: str = "",
+    favorite_ids: str = "",
+    page: int = Query(1, ge=1),
+):
+    now = datetime.now(timezone.utc)
+    from_date = config.ARCHIVE_START.isoformat()
+    to_date = None
+    if period == "today":
+        from_date = datetime(now.year, now.month, now.day, tzinfo=timezone.utc).isoformat()
+    elif period == "week":
+        from_date = (now - timedelta(days=7)).isoformat()
+    elif period == "month" and month:
+        try:
+            start = datetime.strptime(month, "%Y-%m").replace(tzinfo=timezone.utc)
+        except ValueError as exc:
+            raise HTTPException(400, "Неверный месяц") from exc
+        from_date = start.isoformat()
+        to_date = datetime(start.year + (start.month == 12), 1 if start.month == 12 else start.month + 1, 1, tzinfo=timezone.utc).isoformat()
+    ids = None
+    if favorite_ids:
+        try:
+            ids = list(dict.fromkeys(int(value) for value in favorite_ids.split(",") if value.strip()))[:500]
+        except ValueError as exc:
+            raise HTTPException(400, "Неверный список избранного") from exc
+    result = await asyncio.to_thread(db.list_articles, {"from_date": from_date, "to_date": to_date, "content_type": content_type, "tag": tag, "q": q[:200], "page": page, "ids": ids})
+    return result
+
+
+@app.post("/api/refresh", dependencies=[Depends(require_user)])
+async def api_refresh():
+    if parse_lock.locked():
+        raise HTTPException(409, "Сбор уже выполняется")
+    mode = "backfill" if await asyncio.to_thread(db.is_empty) else "update"
+    start_background_parser(mode)
+    return JSONResponse({"started": True, "mode": mode}, status_code=202)
+
+
+@app.post("/api/summarize", dependencies=[Depends(require_user)])
+async def api_summarize(payload: SummaryRequest):
+    ids = list(dict.fromkeys(payload.ids))
+    articles = await asyncio.to_thread(db.get_articles, ids)
+    if not articles:
+        raise HTTPException(404, "Статьи не найдены")
+    try:
+        markdown = await summarize_articles(articles)
+    except SummaryUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    telegram_result = {"sent": False, "messages": 0, "error": ""}
+    if payload.send_telegram:
+        try:
+            telegram_result["messages"] = await telegram.send_digest(markdown)
+            telegram_result["sent"] = True
+        except TelegramError as exc:
+            telegram_result["error"] = str(exc)
+    return {"markdown": markdown, "telegram": telegram_result, "articles": len(articles)}
+
+
+@app.post("/api/telegram/send", dependencies=[Depends(require_user)])
+async def api_telegram_send(payload: TelegramRequest):
+    try:
+        messages = await telegram.send_digest(payload.markdown)
+    except TelegramError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return {"sent": True, "messages": messages}
+
+
+@app.exception_handler(HTTPException)
+async def http_error(_: Request, exc: HTTPException):
+    return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers or {})
