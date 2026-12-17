@@ -82,6 +82,15 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(all("count" in item and "url" in item for item in data["items"]))
         self.assertTrue(any(item["count"] == 0 for item in data["items"]))
 
+    def test_source_catalog_fingerprint_tracks_new_sources(self):
+        first_source = {"name": "One", "url": "https://one.example", "country": "RU", "language": "ru", "kind": "rss"}
+        second_source = {"name": "Two", "url": "https://two.example", "country": "RU", "language": "ru", "kind": "telegram"}
+        with patch("app.main.SOURCES", [first_source]):
+            first = main.source_catalog_fingerprint()
+        with patch("app.main.SOURCES", [first_source, second_source]):
+            second = main.source_catalog_fingerprint()
+        self.assertNotEqual(first, second)
+
     def test_digest_uses_recent_articles_without_read_ids(self):
         main.db.save_articles([{"url": "https://habr.com/ru/post/1/", "title": "Умный дом", "source": "Хабр", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Zigbee", "content_text": "Текст", "content_type": "industry", "tags": []}])
         self.assertEqual(self.client.get("/api/digest").status_code, 404)
@@ -114,6 +123,10 @@ class AutomaticDigestTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(main.db.get_setting("last_digest_markdown"), "## Россия\n- Новость")
                 send.assert_awaited_once_with()
                 self.assertEqual(main.db.stats()["last_run"]["status"], "success")
+                self.assertEqual(
+                    main.db.get_setting("source_catalog_fingerprint"),
+                    main.source_catalog_fingerprint(),
+                )
             finally:
                 main.db = previous_db
 

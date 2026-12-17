@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -76,6 +76,28 @@ class ParserTests(unittest.TestCase):
         self.assertFalse(old)
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["url"], "https://example.com/news/matter-sensor")
+
+
+class HabrSearchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_keyword_search_uses_rss_and_does_not_require_hubs(self):
+        parser = NewsParser.__new__(NewsParser)
+        rss = """<?xml version='1.0' encoding='UTF-8'?>
+        <rss version='2.0'><channel><title>Habr search</title><item>
+        <title>Домиленд+: как Яндекс превратил удобное приложение для ЖКХ в рекламный баннер</title>
+        <link>https://habr.com/ru/articles/1119348/</link>
+        <pubDate>Wed, 16 Dec 2026 08:58:30 GMT</pubDate>
+        <description>Заявки жителей, пропуска, домофон и оплата ЖКХ.</description>
+        </item></channel></rss>""".encode("utf-8")
+        parser.get = AsyncMock(return_value=httpx.Response(
+            200, request=httpx.Request("GET", "https://habr.com/ru/rss/search/"), content=rss,
+        ))
+        items = await parser._habr_search("Домиленд", 1)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["url"], "https://habr.com/ru/articles/1119348/")
+        self.assertIn("приложения_ЖКХ", items[0]["tags"])
+        params = parser.get.await_args.kwargs["params"]
+        self.assertEqual(params["q"], "Домиленд")
+        self.assertEqual(params["order_by"], "date")
 
 
 class ProxyFallbackTests(unittest.IsolatedAsyncioTestCase):
