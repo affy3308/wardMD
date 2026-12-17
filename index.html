@@ -74,8 +74,12 @@
     </aside>
 
     <section class="feed" aria-label="Лента публикаций">
+      <div class="scope-tabs" id="scope-tabs" role="tablist" aria-label="География публикаций">
+        <button type="button" role="tab" data-scope="russia" class="active" aria-selected="true">Россия <span id="russia-count">—</span></button>
+        <button type="button" role="tab" data-scope="international" aria-selected="false">Другие страны <span id="international-count">—</span></button>
+      </div>
       <div class="feed-heading">
-        <div><span class="eyebrow">02 / ЕДИНАЯ ЛЕНТА</span><h1>Рынок без информационного шума</h1></div>
+        <div><span class="eyebrow" id="feed-eyebrow">02 / РОССИЯ</span><h1 id="feed-title">Рынок без информационного шума</h1></div>
         <span class="feed-count" id="feed-count">Загрузка…</span>
       </div>
       <div class="active-filter" id="active-filter" hidden></div>
@@ -97,10 +101,10 @@
       <section class="digest-panel">
         <span class="eyebrow">03 / ИИ-ДАЙДЖЕСТ</span>
         <h2>Из прочитанного —<br>в рабочую выжимку</h2>
-        <p>Открывайте оригиналы или отмечайте материалы вручную. Kimi выделит игроков, тренды, боли и главный вывод.</p>
+        <p>Открывайте оригиналы или отмечайте материалы вручную. Kimi выделит игроков и боли, а мировой опыт покажет отдельным блоком.</p>
         <div class="read-meter"><strong id="read-count">0</strong><span>прочитано<br>в этом браузере</span></div>
         <button class="button button-primary wide" id="summarize-button" type="button" disabled>Сформировать саммари</button>
-        <p class="config-warning" id="ai-warning" hidden>Для саммари нужен ключ Kimi API в серверных настройках.</p>
+        <p class="config-warning" id="ai-warning" hidden>Для перевода иностранных материалов и саммари нужен ключ Kimi API в серверных настройках.</p>
         <div class="telegram-status" id="telegram-status">
           <span class="status-dot"></span>
           <div><strong>Telegram</strong><small id="telegram-label">Проверяем подключение…</small></div>

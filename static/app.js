@@ -7,7 +7,7 @@ const storage = {
   set(key, value) { localStorage.setItem(key, JSON.stringify(value)); },
 };
 const state = {
-  period: "year", month: "", type: "all", tag: "", q: "", page: 1, pageSize: 40,
+  period: "year", scope: "russia", month: "", type: "all", tag: "", q: "", page: 1, pageSize: 40,
   total: 0, articles: [], read: new Set(storage.get("wardmd:read")), favorites: new Set(storage.get("wardmd:fav")),
   favoritesOnly: false, loading: false, summary: "", status: null,
 };
@@ -78,12 +78,21 @@ function articleElement(article) {
   kind.textContent = article.content_type === "ux" ? "Опыт / UX" : "Индустрия / железо";
   const source = document.createElement("span"); source.textContent = article.source;
   const date = document.createElement("time"); date.className = "article-date"; date.dateTime = article.published_at; date.textContent = formatDate(article.published_at);
-  top.append(kind, source, date);
+  top.append(kind);
+  if (article.scope === "international") {
+    const country = document.createElement("span"); country.className = "country-badge"; country.textContent = article.country || "INT";
+    const translation = document.createElement("span");
+    translation.className = `translation-badge ${article.translation_status}`;
+    translation.textContent = article.translation_status === "translated" ? "НА РУССКОМ" : article.translation_status === "failed" ? "ОШИБКА ПЕРЕВОДА" : "ПЕРЕВОД ОЖИДАЕТСЯ";
+    top.append(country, translation);
+  }
+  top.append(source, date);
   const title = document.createElement("h2");
-  const titleLink = document.createElement("a"); titleLink.href = article.url; titleLink.target = "_blank"; titleLink.rel = "noopener"; titleLink.textContent = article.title;
+  const titleLink = document.createElement("a"); titleLink.href = article.url; titleLink.target = "_blank"; titleLink.rel = "noopener"; titleLink.textContent = article.title_ru || article.title;
   titleLink.addEventListener("click", () => setRead(article.id, true));
   title.append(titleLink);
-  const summary = document.createElement("p"); summary.className = "article-summary"; summary.textContent = article.summary || "Анонс не предоставлен источником.";
+  const originalTitle = document.createElement("p"); originalTitle.className = "original-title"; originalTitle.hidden = !article.title_ru || article.title_ru === article.title; originalTitle.textContent = article.title;
+  const summary = document.createElement("p"); summary.className = "article-summary"; summary.textContent = article.summary_ru || article.summary || "Анонс не предоставлен источником.";
   const tags = document.createElement("div"); tags.className = "article-tags";
   article.tags.forEach((tag) => { const item = document.createElement("span"); item.textContent = `#${tag}`; tags.append(item); });
   if (state.read.has(article.id)) { const badge = document.createElement("span"); badge.className = "read-badge"; badge.textContent = "ПРОЧИТАНО"; tags.append(badge); }
@@ -100,7 +109,7 @@ function articleElement(article) {
   const readText = document.createElement("span"); readText.textContent = "Прочитано";
   readLabel.append(checkbox, readText);
   actions.append(original, favorite, readLabel);
-  node.append(top, title, summary, tags, actions);
+  node.append(top, title, originalTitle, summary, tags, actions);
   return node;
 }
 function renderArticles() {
@@ -122,7 +131,7 @@ function renderLoading() {
   }
 }
 function queryString() {
-  const params = new URLSearchParams({ period: state.period, content_type: state.type, tag: state.tag, q: state.q, page: state.page });
+  const params = new URLSearchParams({ period: state.period, scope: state.scope, content_type: state.type, tag: state.tag, q: state.q, page: state.page });
   if (state.period === "month" && state.month) params.set("month", state.month);
   if (state.favoritesOnly) params.set("favorite_ids", [...state.favorites].join(","));
   return params;
@@ -160,6 +169,8 @@ async function loadStatus() {
     const data = await api("/api/status"); state.status = data;
     $("#total-count").textContent = data.articles;
     $("#today-count").textContent = data.today;
+    $("#russia-count").textContent = data.russia ?? 0;
+    $("#international-count").textContent = data.international ?? 0;
     $("#live-label").textContent = data.running ? "СБОР ДАННЫХ" : "БАЗА АКТУАЛЬНА";
     $(".live-badge").classList.toggle("busy", data.running);
     const last = data.last_run;
@@ -170,15 +181,16 @@ async function loadStatus() {
     $("#ai-warning").hidden = data.ai_configured;
     $("#telegram-label").textContent = !data.telegram.configured ? "Токен не настроен" : data.telegram.chat_ready ? "Дайджесты будут приходить в чат" : "Нажмите Start в боте";
     $("#bot-link").href = data.telegram.bot_url;
-    $("#source-total").textContent = `${data.sources.length} активных`;
+    const scopedSources = data.sources.filter((source) => (source.scope || "russia") === state.scope);
+    $("#source-total").textContent = `${scopedSources.length} из ${data.configured_sources?.[state.scope] ?? scopedSources.length}`;
     const sources = $("#source-list"); sources.replaceChildren();
-    data.sources.forEach((source) => {
+    scopedSources.forEach((source) => {
       const row = document.createElement("div"); row.className = "source-row";
       const name = document.createElement("span"); name.textContent = source.source;
       const count = document.createElement("b"); count.textContent = source.count;
       row.append(name, count); sources.append(row);
     });
-    if (!data.sources.length) { const empty = document.createElement("p"); empty.textContent = "Источники появятся после первого сбора."; empty.className = "source-row"; sources.append(empty); }
+    if (!scopedSources.length) { const empty = document.createElement("p"); empty.textContent = "Источники появятся после первого сбора."; empty.className = "source-row"; sources.append(empty); }
     updateReadCount();
     if (data.running) setTimeout(() => { loadStatus(); loadArticles(); }, 15000);
   } catch (error) { $("#update-line").textContent = error.message; }
@@ -227,6 +239,15 @@ async function sendSummary() {
   finally { $("#send-summary").disabled = false; }
 }
 
+$("#scope-tabs").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-scope]"); if (!button || button.dataset.scope === state.scope) return;
+  state.scope = button.dataset.scope; state.page = 1;
+  $$("#scope-tabs button").forEach((item) => { const active = item === button; item.classList.toggle("active", active); item.setAttribute("aria-selected", String(active)); });
+  const international = state.scope === "international";
+  $("#feed-eyebrow").textContent = international ? "02 / ДРУГИЕ СТРАНЫ" : "02 / РОССИЯ";
+  $("#feed-title").textContent = international ? "Мировой опыт — на русском" : "Рынок без информационного шума";
+  loadArticles(); loadStatus();
+});
 $("#period-filter").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-period]"); if (!button) return;
   state.period = button.dataset.period; state.page = 1;
