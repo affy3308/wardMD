@@ -80,6 +80,13 @@ class FakeHTTPClient:
 
 
 class TelegramHTTPClientTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.previous_working_proxy = TelegramHTTPClient._last_working_proxy
+        TelegramHTTPClient._last_working_proxy = ""
+
+    async def asyncTearDown(self):
+        TelegramHTTPClient._last_working_proxy = self.previous_working_proxy
+
     async def test_shared_proxy_file_is_reloaded_and_deduplicated(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "tg_proxies.txt"
@@ -112,6 +119,30 @@ class TelegramHTTPClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(proxy.calls), 2)
         self.assertTrue(direct.closed)
         self.assertTrue(proxy.closed)
+
+    async def test_next_operation_prefers_cached_proxy_and_uses_short_connect_timeout(self):
+        first_direct = FakeHTTPClient(httpx.ConnectError("blocked"))
+        first_proxy = FakeHTTPClient()
+        second_direct = FakeHTTPClient(httpx.ConnectError("blocked"))
+        second_proxy = FakeHTTPClient()
+        proxy_url = "http://proxy.local:8080"
+        with patch("app.telegram.config.telegram_proxy_urls", return_value=[proxy_url]), patch(
+            "app.telegram.httpx.AsyncClient",
+            side_effect=[first_direct, first_proxy, second_direct, second_proxy],
+        ) as factory:
+            async with TelegramHTTPClient(timeout=40) as first:
+                await first.post("https://api.telegram.org/bottest/getUpdates")
+            async with TelegramHTTPClient(timeout=40) as second:
+                await second.post("https://api.telegram.org/bottest/getUpdates")
+                self.assertEqual(second.last_channel, "proxy-1")
+        self.assertEqual(len(first_direct.calls), 1)
+        self.assertEqual(len(first_proxy.calls), 1)
+        self.assertEqual(second_direct.calls, [])
+        self.assertEqual(len(second_proxy.calls), 1)
+        self.assertEqual(TelegramHTTPClient._last_working_proxy, proxy_url)
+        for call in factory.call_args_list:
+            self.assertEqual(call.kwargs["timeout"].connect, 5.0)
+            self.assertEqual(call.kwargs["timeout"].read, 40)
 
     async def test_direct_success_does_not_use_proxy(self):
         direct = FakeHTTPClient()
