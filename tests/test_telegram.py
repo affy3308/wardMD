@@ -5,7 +5,14 @@ from pathlib import Path
 
 from app import config
 from app.db import Database
-from app.telegram import TelegramSender, markdown_to_telegram_html, split_message
+from app.telegram import (
+    TelegramSender,
+    decode_web_preferences,
+    encode_web_preferences,
+    markdown_to_telegram_html,
+    normalize_preferences,
+    split_message,
+)
 
 
 class TelegramTests(unittest.TestCase):
@@ -26,6 +33,30 @@ class TelegramTests(unittest.TestCase):
         self.assertIn("&lt;без тегов&gt;", result)
         self.assertIn('<a href="https://example.com/a?x=1&amp;y=2">Читать</a>', result)
         self.assertNotIn("##", result)
+
+    def test_website_payload_round_trip_is_compact_and_supports_multiple_filters(self):
+        expected = {
+            "period": "month",
+            "scope": "russia",
+            "content_types": ["industry", "ux"],
+            "tags": ["proptech_и_девелопмент", "домофония_и_СКУД"],
+            "auto": False,
+        }
+        payload = encode_web_preferences(expected)
+        self.assertLessEqual(len(payload), 64)
+        self.assertRegex(payload, r"^web1_[0-3]_[0-2]_[0-9a-f]+_[0-9a-f]+_[01]$")
+        decoded = decode_web_preferences(payload)
+        for key, value in expected.items():
+            self.assertEqual(decoded[key], value)
+        with self.assertRaises(ValueError):
+            decode_web_preferences("web1_9_0_0_0_1")
+
+    def test_legacy_single_category_is_normalized(self):
+        legacy = normalize_preferences({"content_type": "ux"})
+        self.assertEqual(legacy["content_types"], ["ux"])
+        self.assertEqual(legacy["content_type"], "ux")
+        multiple = normalize_preferences({"content_types": ["industry", "ux"]})
+        self.assertEqual(multiple["content_type"], "all")
 
 
 class FakeResponse:
@@ -90,10 +121,31 @@ class TelegramPollingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("test-token", message)
         self.assertIn("[redacted]", message)
 
-    async def test_callbacks_change_period_topics_scope_and_type(self):
+    async def test_start_applies_website_preferences(self):
+        payload = encode_web_preferences({
+            "period": "day",
+            "scope": "international",
+            "content_types": ["industry"],
+            "tags": ["умные_здания_и_BMS", "железо_и_датчики"],
+            "auto": True,
+        })
+        self.updates = [{"update_id": 100, "message": {
+            "text": f"/start {payload}", "chat": {"id": 12345, "type": "private"},
+        }}]
+        await self.sender.poll_once(timeout=0)
+        preferences = self.sender.preferences("12345")
+        self.assertEqual(preferences["period"], "day")
+        self.assertEqual(preferences["scope"], "international")
+        self.assertEqual(preferences["content_types"], ["industry"])
+        self.assertEqual(preferences["tags"], ["умные_здания_и_BMS", "железо_и_датчики"])
+        sent = [kwargs for method, kwargs in self.calls if method == "sendMessage"]
+        self.assertIn("Категории: индустрия и железо", sent[0]["json"]["text"])
+
+    async def test_callbacks_change_period_topics_scope_and_multiple_categories(self):
         callbacks = [
             (100, "period:month"), (101, "tag:proptech_и_девелопмент"),
             (102, "tag:домофония_и_СКУД"), (103, "scope:russia"), (104, "type:ux"),
+            (105, "type:industry"),
         ]
         self.updates = [{
             "update_id": update_id,
@@ -104,8 +156,9 @@ class TelegramPollingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(preferences["period"], "month")
         self.assertEqual(preferences["tags"], ["proptech_и_девелопмент", "домофония_и_СКУД"])
         self.assertEqual(preferences["scope"], "russia")
-        self.assertEqual(preferences["content_type"], "ux")
-        self.assertEqual(len([method for method, _ in self.calls if method == "answerCallbackQuery"]), 5)
+        self.assertEqual(preferences["content_types"], ["ux", "industry"])
+        self.assertEqual(preferences["content_type"], "all")
+        self.assertEqual(len([method for method, _ in self.calls if method == "answerCallbackQuery"]), 6)
 
     async def test_digest_handler_gets_preferences_and_multiple_links_are_returned(self):
         article_ids = self.save_articles()
