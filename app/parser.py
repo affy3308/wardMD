@@ -221,7 +221,7 @@ class NewsParser:
             for section in VC_SECTIONS:
                 await self._backfill_vc(section, articles)
         else:
-            for query in SEARCH_QUERIES[:8]:
+            for query in SEARCH_QUERIES:
                 try:
                     add(await self._habr_search(query, 1))
                 except Exception as exc:
@@ -448,27 +448,16 @@ class NewsParser:
 
     async def _habr_search(self, query: str, page: int) -> list[dict | None]:
         response = await self.get(
-            "https://habr.com/ru/search/",
-            params={"q": query, "target_type": "posts", "order": "date", "page": page},
+            "https://habr.com/ru/rss/search/",
+            params={
+                "q": query, "target_type": "posts", "order_by": "date",
+                "hl": "ru", "fl": "ru", "page": page,
+            },
         )
-        soup = BeautifulSoup(response.text, "html.parser")
-        result = []
-        source_info = {"country": "RU", "language": "ru", "scope": "russia"}
-        for node in soup.select("article, .tm-articles-list__item"):
-            link = node.select_one("a.tm-title__link, h2 a[href*='/post/'], h3 a[href*='/post/']")
-            time_node = node.select_one("time")
-            if not link or not time_node:
-                continue
-            published = parse_date(time_node.get("datetime") or time_node.get_text(" ", strip=True))
-            if published and not allowed_date(published):
-                return result
-            summary_node = node.select_one(".article-formatted-body, .tm-article-snippet__lead, .tm-article-body")
-            result.append(make_article(
-                urljoin("https://habr.com", link.get("href", "")), link.get_text(" ", strip=True),
-                "Хабр — поиск", published, clean_html(str(summary_node)) if summary_node else "",
-                source_info=source_info,
-            ))
-        return result
+        parsed = feedparser.parse(response.content)
+        source_info = {"name": "Хабр — поиск", "country": "RU", "language": "ru", "scope": "russia"}
+        items, _ = self._feed_items(parsed, source_info)
+        return items
 
     async def _backfill_vc(self, section: str, articles: dict[str, dict]) -> None:
         source_info = {"country": "RU", "language": "ru", "scope": "russia"}

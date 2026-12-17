@@ -1,5 +1,7 @@
 import asyncio
+import hashlib
 import hmac
+import json
 import logging
 import secrets
 import time
@@ -87,6 +89,15 @@ def rate_limit(request: Request, action: str, limit: int, window_seconds: int) -
     action_attempts[key] = attempts
 
 
+def source_catalog_fingerprint() -> str:
+    catalog = [
+        {key: item[key] for key in ("name", "url", "country", "language", "kind")}
+        for item in SOURCES
+    ]
+    serialized = json.dumps(catalog, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
 async def generate_digest(
     *, send_telegram: bool, ids: list[int] | None = None,
     preferences: dict | None = None, store: bool = True,
@@ -158,6 +169,7 @@ async def run_parser(mode: str) -> None:
                     logger.exception("Automatic digest failed; collected articles are preserved")
                     message += ", дайджест временно недоступен"
             await asyncio.to_thread(db.finish_run, run_id, "success", found, inserted, message)
+            await asyncio.to_thread(db.set_setting, "source_catalog_fingerprint", source_catalog_fingerprint())
             logger.info("Parser finished mode=%s found=%s inserted=%s translated=%s", mode, found, inserted, translated)
         except Exception as exc:
             logger.exception("Parser failed")
@@ -195,9 +207,16 @@ async def lifespan(_: FastAPI):
     if await asyncio.to_thread(db.is_empty):
         start_background_parser("backfill")
     else:
-        task = asyncio.create_task(resume_ai_work())
-        background_tasks.add(task)
-        task.add_done_callback(background_tasks.discard)
+        catalog_changed = await asyncio.to_thread(
+            db.get_setting, "source_catalog_fingerprint"
+        ) != source_catalog_fingerprint()
+        if catalog_changed:
+            logger.info("Source catalog changed; starting catch-up update")
+            start_background_parser("update")
+        else:
+            task = asyncio.create_task(resume_ai_work())
+            background_tasks.add(task)
+            task.add_done_callback(background_tasks.discard)
     yield
     scheduler.shutdown(wait=False)
     for task in list(background_tasks):
