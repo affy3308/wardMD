@@ -1,0 +1,61 @@
+name: Deploy WardMD production
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wardmd-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Update only WardMD on VPS
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release
+        run: |
+          set -euo pipefail
+          python3 -m compileall -q app run.py tests
+          bash -n deploy/production-deploy.sh
+          grep -q '127.0.0.1 --port 8001' deploy/wardmd.service
+          grep -q '^wardmd.ru' deploy/wardmd.caddy
+          ! grep -R -E 'systemctl (restart|stop|start) monitor|/opt/majordom-monitor|monitor\.db' deploy
+      - name: Install deployment tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends sshpass rsync openssh-client
+      - name: Deploy isolated WardMD
+        env:
+          SSHPASS: ${{ secrets.VPS_PASSWORD }}
+          WARDMD_APP_PASSWORD: ${{ secrets.WARDMD_APP_PASSWORD }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
+          PARSER_PROXY_URLS: ${{ secrets.WARDMD_PARSER_PROXY_URLS }}
+          PARSER_DPI_PROXY_URL: ${{ secrets.WARDMD_DPI_PROXY_URL }}
+          VPS_HOST: 161.104.30.173
+          VPS_USER: root
+          DEST: /opt/wardmd
+        run: |
+          set -euo pipefail
+          if [[ -z "${SSHPASS:-}" ]]; then
+            echo '::error::Add VPS_PASSWORD to wardMD repository secrets, then rerun this workflow.'
+            exit 1
+          fi
+          export SSHPASS
+          INCOMING="$DEST/.deploy-incoming"
+          SSH="sshpass -e ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 -o ServerAliveInterval=15 -o PreferredAuthentications=password -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1"
+          $SSH "$VPS_USER@$VPS_HOST" "mkdir -p '$INCOMING' && (command -v rsync >/dev/null || (apt-get update && apt-get install -y rsync))"
+          rsync -az --delete --exclude='.git/' --exclude='.env' --exclude='data/' --exclude='.venv/' --exclude='CONTEXT.md' --exclude='*.woff2' -e "$SSH" ./ "$VPS_USER@$VPS_HOST:$INCOMING/"
+          DEPLOY_ENV="$(python3 - <<'PY'
+          import base64, os
+          keys = ('WARDMD_APP_PASSWORD', 'TELEGRAM_BOT_TOKEN', 'MOONSHOT_API_KEY', 'PARSER_PROXY_URLS', 'PARSER_DPI_PROXY_URL')
+          raw = '\n'.join(f"export {key}={os.environ.get(key, '')!r}" for key in keys)
+          print(base64.b64encode(raw.encode()).decode())
+          PY
+          )"
+          $SSH "$VPS_USER@$VPS_HOST" "echo '$DEPLOY_ENV' | base64 -d > '$INCOMING/.deploy-env' && chmod 600 '$INCOMING/.deploy-env' && source '$INCOMING/.deploy-env' && rm -f '$INCOMING/.deploy-env' && bash '$INCOMING/deploy/production-deploy.sh' '$INCOMIN
