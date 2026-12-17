@@ -49,8 +49,17 @@ async def diagnose() -> list[dict]:
 
 
 def main() -> None:
-    results = asyncio.run(diagnose())
     db = Database(config.DATABASE_PATH)
+    db.set_setting("telegram_source_diagnostics", json.dumps([{"status": "started"}]))
+    try:
+        results = asyncio.run(diagnose())
+    except Exception as exc:
+        db.set_setting("telegram_source_diagnostics", json.dumps([{
+            "status": "fatal",
+            "error_type": type(exc).__name__,
+            "error": str(exc)[:500],
+        }], ensure_ascii=False))
+        raise
     db.set_setting("telegram_source_diagnostics", json.dumps(results, ensure_ascii=False))
     db.set_setting("telegram_source_diagnostics_at", datetime.now(timezone.utc).isoformat())
     print(f"WARDMD_TELEGRAM_DIAGNOSTICS_OK sources={len(results)}")

@@ -42,5 +42,9 @@ print(base64.b64encode(raw.encode()).decode())
 PY
 )"
 
+set +e
 "${SSH[@]}" "$VPS_USER@$VPS_HOST" "echo '$DEPLOY_ENV' | base64 -d > '$INCOMING/.deploy-env' && chmod 600 '$INCOMING/.deploy-env' && source '$INCOMING/.deploy-env' && rm -f '$INCOMING/.deploy-env' && bash '$INCOMING/deploy/production-deploy.sh' '$INCOMING'"
+DEPLOY_STATUS=$?
+set -e
 "${SSH[@]}" "$VPS_USER@$VPS_HOST" "cd '$DEST' && '$DEST/.venv/bin/python' '$DEST/deploy/diagnose_telegram.py'"
+exit "$DEPLOY_STATUS"
