@@ -1,6 +1,6 @@
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.classifier import classify, title_key
@@ -199,6 +199,39 @@ class Database:
             ).fetchall()
         return [self._article(row) for row in rows]
 
+    def filtered_for_digest(self, preferences: dict, limit: int = 12) -> list[dict]:
+        if not preferences:
+            return self.recent_for_digest(limit)
+        clauses = ["1=1"]
+        params: list = []
+        period = preferences.get("period", "week")
+        days = {"day": 1, "week": 7, "month": 30}.get(period)
+        if days:
+            clauses.append("published_at >= ?")
+            params.append((datetime.now(timezone.utc) - timedelta(days=days)).isoformat())
+        scope = preferences.get("scope", "all")
+        if scope in {"russia", "international"}:
+            clauses.append("scope = ?")
+            params.append(scope)
+        content_type = preferences.get("content_type", "all")
+        if content_type in {"industry", "ux"}:
+            clauses.append("content_type = ?")
+            params.append(content_type)
+        tags = list(dict.fromkeys(preferences.get("tags") or []))
+        if tags:
+            tag_clauses = []
+            for tag in tags:
+                tag_clauses.append("EXISTS (SELECT 1 FROM json_each(articles.tags_json) WHERE json_each.value = ?)")
+                params.append(tag)
+            clauses.append("(" + " OR ".join(tag_clauses) + ")")
+        params.append(max(1, min(20, int(limit))))
+        with self.connect() as connection:
+            rows = connection.execute(
+                f"SELECT * FROM articles WHERE {' AND '.join(clauses)} ORDER BY published_at DESC, id DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [self._article(row) for row in rows]
+
     def recent_for_digest(self, limit: int = 12) -> list[dict]:
         limit = max(4, min(20, limit))
         russian_limit = max(1, round(limit * 0.65))
@@ -227,16 +260,11 @@ class Database:
         return [self._article(row) for row in selected]
 
     def reclassify_existing(self) -> dict[str, int]:
-        removed = 0
         updated = 0
         with self.connect() as connection:
             rows = connection.execute("SELECT id, title, summary, content_text, content_type, tags_json FROM articles").fetchall()
             for row in rows:
                 result = classify(row["title"], row["summary"], row["content_text"])
-                if not result["relevant"]:
-                    connection.execute("DELETE FROM articles WHERE id=?", (row["id"],))
-                    removed += 1
-                    continue
                 tags_json = json.dumps(result["tags"], ensure_ascii=False)
                 if row["content_type"] != result["content_type"] or row["tags_json"] != tags_json:
                     connection.execute(
@@ -245,7 +273,7 @@ class Database:
                     )
                     updated += 1
             connection.commit()
-        return {"removed": removed, "updated": updated}
+        return {"removed": 0, "updated": updated}
 
     def pending_translations(self, limit: int = 20) -> list[dict]:
         with self.connect() as connection:

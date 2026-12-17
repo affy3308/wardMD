@@ -54,7 +54,7 @@ def _signature(expires: str) -> str:
 
 
 def _make_session() -> str:
-    expires = str(int(time.time() + 30 * 86400))
+    expires = str(int(time.time()) + 30 * 86400)
     return f"{expires}.{_signature(expires)}"
 
 
@@ -87,20 +87,26 @@ def rate_limit(request: Request, action: str, limit: int, window_seconds: int) -
     action_attempts[key] = attempts
 
 
-async def generate_digest(*, send_telegram: bool, ids: list[int] | None = None) -> dict:
+async def generate_digest(
+    *, send_telegram: bool, ids: list[int] | None = None,
+    preferences: dict | None = None, store: bool = True,
+) -> dict:
     async with digest_lock:
         if ids:
             articles = await asyncio.to_thread(db.get_articles, list(dict.fromkeys(ids)))
+        elif preferences is not None:
+            articles = await asyncio.to_thread(db.filtered_for_digest, preferences, config.DIGEST_ARTICLE_COUNT)
         else:
             articles = await asyncio.to_thread(db.recent_for_digest, config.DIGEST_ARTICLE_COUNT)
         if not articles:
-            raise ValueError("Нет свежих материалов для дайджеста")
+            raise ValueError("Нет материалов по выбранным фильтрам")
         markdown = await summarize_articles(articles)
         generated_at = datetime.now(timezone.utc).isoformat()
-        await asyncio.to_thread(db.set_setting, "last_digest_markdown", markdown)
-        await asyncio.to_thread(db.set_setting, "last_digest_at", generated_at)
-        await asyncio.to_thread(db.set_setting, "last_digest_articles", str(len(articles)))
-        await asyncio.to_thread(db.set_setting, "last_digest_error", "")
+        if store:
+            await asyncio.to_thread(db.set_setting, "last_digest_markdown", markdown)
+            await asyncio.to_thread(db.set_setting, "last_digest_at", generated_at)
+            await asyncio.to_thread(db.set_setting, "last_digest_articles", str(len(articles)))
+            await asyncio.to_thread(db.set_setting, "last_digest_error", "")
         telegram_result = {"sent": False, "messages": 0, "error": ""}
         if send_telegram:
             try:
@@ -114,7 +120,11 @@ async def generate_digest(*, send_telegram: bool, ids: list[int] | None = None) 
             "generated_at": generated_at,
             "telegram": telegram_result,
             "articles": len(articles),
+            "article_ids": [article["id"] for article in articles],
         }
+
+
+telegram.digest_handler = generate_digest
 
 
 async def run_parser(mode: str) -> None:
@@ -135,12 +145,13 @@ async def run_parser(mode: str) -> None:
             message = f"Собрано {found}, новых {inserted}"
             if translated:
                 message += f", переведено {translated}"
-            if inserted > 0 and config.MOONSHOT_API_KEY:
+            if inserted > 0:
                 try:
-                    digest = await generate_digest(send_telegram=True)
+                    digest = await generate_digest(send_telegram=False)
+                    delivery = await telegram.send_automatic_digests()
                     message += f", дайджест из {digest['articles']} материалов готов"
-                    if digest["telegram"]["sent"]:
-                        message += " и отправлен в Telegram"
+                    if delivery["chats"]:
+                        message += f", отправлен в {delivery['chats']} чатов Telegram"
                 except Exception as exc:
                     safe_error = config.safe_ai_error(exc)
                     await asyncio.to_thread(db.set_setting, "last_digest_error", safe_error[:1000])
@@ -159,8 +170,8 @@ async def resume_ai_work() -> None:
     try:
         translated = await translator.translate_pending()
         has_digest = bool(await asyncio.to_thread(db.get_setting, "last_digest_markdown"))
-        if config.MOONSHOT_API_KEY and (translated > 0 or not has_digest):
-            await generate_digest(send_telegram=True)
+        if translated > 0 or not has_digest:
+            await generate_digest(send_telegram=False)
     except Exception as exc:
         safe_error = config.safe_ai_error(exc)
         await asyncio.to_thread(db.set_setting, "last_digest_error", safe_error[:1000])
@@ -237,7 +248,7 @@ async def login(request: Request, password: str = Form(...)):
     now = time.time()
     attempts = [stamp for stamp in login_attempts.get(client, []) if now - stamp < 300]
     if len(attempts) >= 8:
-        return login_response("Слишком много запросов. Подождите 5 минут.", 429)
+        return login_response("Слишком много попыток. Подождите 5 минут.", 429)
     if not secrets.compare_digest(password, config.APP_PASSWORD):
         attempts.append(now)
         login_attempts[client] = attempts
@@ -277,6 +288,7 @@ async def api_status():
         "proxy_configured": bool(config.PARSER_PROXY_URLS),
         "proxy_channels": len(config.PARSER_PROXY_URLS),
         "configured_sources": {
+            "all": len(SOURCES),
             "russia": sum(item["scope"] == "russia" for item in SOURCES),
             "international": sum(item["scope"] == "international" for item in SOURCES),
         },
@@ -287,10 +299,28 @@ async def api_status():
     }
 
 
+@app.get("/api/sources", dependencies=[Depends(require_user)])
+async def api_sources():
+    stats = await asyncio.to_thread(db.stats)
+    counts = {item["source"]: item["count"] for item in stats["sources"]}
+    kind_labels = {"rss": "RSS", "auto": "Сайт / RSS", "tilda_feed": "Tilda Feed", "telegram": "Telegram"}
+    return {
+        "items": [
+            {
+                **item,
+                "count": counts.get(item["name"], 0),
+                "kind_label": kind_labels.get(item["kind"], item["kind"]),
+            }
+            for item in SOURCES
+        ],
+        "total": len(SOURCES),
+    }
+
+
 @app.get("/api/articles", dependencies=[Depends(require_user)])
 async def api_articles(
     period: str = "year",
-    scope: str = "russia",
+    scope: str = "all",
     month: str | None = None,
     content_type: str = "all",
     tag: str = "",
@@ -298,7 +328,7 @@ async def api_articles(
     favorite_ids: str = "",
     page: int = Query(1, ge=1),
 ):
-    if scope not in {"russia", "international"}:
+    if scope not in {"all", "russia", "international"}:
         raise HTTPException(400, "Неверная география ленты")
     now = datetime.now(timezone.utc)
     from_date = config.ARCHIVE_START.isoformat()
