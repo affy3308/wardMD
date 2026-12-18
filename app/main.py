@@ -36,9 +36,11 @@ translator = ArticleTranslator(db)
 telegram = TelegramSender(db)
 scheduler = AsyncIOScheduler(timezone="UTC")
 parse_lock = asyncio.Lock()
+comments_lock = asyncio.Lock()
 digest_lock = asyncio.Lock()
 background_tasks: set[asyncio.Task] = set()
 parser_state = {"running": False, "mode": None, "started_at": None}
+comments_state = {"running": False, "started_at": None}
 login_attempts: dict[str, list[float]] = {}
 action_attempts: dict[str, list[float]] = {}
 ATTEMPTS_TTL_SECONDS = 600
@@ -238,6 +240,49 @@ async def run_parser(mode: str) -> None:
             parser_state.update(running=False, mode=None, started_at=None)
 
 
+async def run_comments() -> None:
+    if comments_lock.locked():
+        return
+    async with comments_lock:
+        comments_state.update(running=True, started_at=datetime.now(timezone.utc).isoformat())
+        checked = 0
+        saved = 0
+        supported = 0
+        errors = 0
+        try:
+            candidates = await asyncio.to_thread(db.comment_candidates, config.COMMENT_BATCH_SIZE)
+            for article in candidates:
+                checked += 1
+                try:
+                    result = await parser.collect_comments(article)
+                    if result["status"] == "ok":
+                        saved += await asyncio.to_thread(
+                            db.save_comments, article["id"], result["comments"],
+                            result["total"], config.COMMENT_LIMIT,
+                        )
+                        supported += 1
+                    else:
+                        await asyncio.to_thread(db.mark_comments, article["id"], "unsupported")
+                except Exception as exc:
+                    errors += 1
+                    await asyncio.to_thread(db.mark_comments, article["id"], "error")
+                    logger.warning("Comments failed for article %s: %s", article["id"], type(exc).__name__)
+            finished_at = datetime.now(timezone.utc).isoformat()
+            status = "success" if errors == 0 else "partial"
+            message = f"Проверено {checked}, поддерживают комментарии {supported}, сохранено {saved}, ошибок {errors}"
+            await asyncio.to_thread(db.set_setting, "last_comments_run_at", finished_at)
+            await asyncio.to_thread(db.set_setting, "last_comments_run_status", status)
+            await asyncio.to_thread(db.set_setting, "last_comments_run_message", message)
+            logger.info("Comments finished: %s", message)
+        except Exception as exc:
+            logger.exception("Comments job failed")
+            await asyncio.to_thread(db.set_setting, "last_comments_run_at", datetime.now(timezone.utc).isoformat())
+            await asyncio.to_thread(db.set_setting, "last_comments_run_status", "error")
+            await asyncio.to_thread(db.set_setting, "last_comments_run_message", type(exc).__name__)
+        finally:
+            comments_state.update(running=False, started_at=None)
+
+
 async def resume_ai_work() -> None:
     try:
         translated = await translator.translate_pending()
@@ -259,10 +304,18 @@ def start_background_parser(mode: str) -> None:
     task.add_done_callback(background_tasks.discard)
 
 
+def start_background_comments() -> None:
+    task = asyncio.create_task(run_comments())
+    background_tasks.add(task)
+    task.add_done_callback(background_tasks.discard)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     scheduler.add_job(run_parser, IntervalTrigger(hours=config.FETCH_INTERVAL_HOURS), args=["update"], id="wardmd-news-update", max_instances=1, coalesce=True, replace_existing=True)
+    scheduler.add_job(run_comments, IntervalTrigger(hours=config.COMMENT_FETCH_INTERVAL_HOURS), id="wardmd-comments-update", max_instances=1, coalesce=True, replace_existing=True)
     scheduler.start()
+    start_background_comments()
     if config.TELEGRAM_BOT_TOKEN:
         task = asyncio.create_task(telegram.poll_updates())
         background_tasks.add(task)
@@ -368,6 +421,13 @@ async def api_status():
         **stats,
         "running": parser_state["running"],
         "running_mode": parser_state["mode"],
+        "comments": {
+            "running": comments_state["running"],
+            "interval_hours": config.COMMENT_FETCH_INTERVAL_HOURS,
+            "last_run_at": await asyncio.to_thread(db.get_setting, "last_comments_run_at"),
+            "last_run_status": await asyncio.to_thread(db.get_setting, "last_comments_run_status"),
+            "last_run_message": await asyncio.to_thread(db.get_setting, "last_comments_run_message"),
+        },
         "process": process_memory_status(),
         "public_access": config.PUBLIC_ACCESS,
         "archive_start": config.ARCHIVE_START.isoformat(),
@@ -444,6 +504,14 @@ async def api_articles(
         except ValueError as exc:
             raise HTTPException(400, "Неверный список избранного") from exc
     result = await asyncio.to_thread(db.list_articles, {"from_date": from_date, "to_date": to_date, "scope": scope, "content_type": content_type, "tag": tag, "q": q[:200], "page": page, "ids": ids})
+    return result
+
+
+@app.get("/api/articles/{article_id}/comments", dependencies=[Depends(require_user)])
+async def api_article_comments(article_id: int):
+    result = await asyncio.to_thread(db.list_comments, article_id, config.COMMENT_LIMIT)
+    if result is None:
+        raise HTTPException(404, "Материал не найден")
     return result
 
 
