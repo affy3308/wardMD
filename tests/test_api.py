@@ -102,8 +102,27 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn("refresh:expired", store)
         self.assertIn("refresh:192.0.2.0", store)
 
+    def test_comments_endpoint_is_public_capped_and_private_mode_is_protected(self):
+        main.db.save_articles([{"url": "https://habr.com/ru/post/1/", "title": "Умный дом", "source": "Хабр", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Zigbee", "content_text": "Текст", "content_type": "industry", "tags": []}])
+        comments = [{
+            "external_id": str(index), "author_name": f"user{index}", "text": f"comment {index}",
+            "url": f"https://habr.com/ru/post/1/#comment_{index}", "published_at": f"2026-05-{index:02d}T12:00:00+00:00",
+        } for index in range(1, 13)]
+        main.db.save_comments(1, comments, total=12)
+        metadata = self.client.get("/api/articles")
+        self.assertEqual(metadata.json()["items"][0]["comment_count"], 12)
+        response = self.client.get("/api/articles/1/comments")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["count"], 12)
+        self.assertEqual(len(response.json()["items"]), 10)
+        self.assertEqual(response.json()["items"][0]["author_name"], "user10")
+        self.assertEqual(self.client.get("/api/articles/999/comments").status_code, 404)
+        main.config.PUBLIC_ACCESS = False
+        self.assertEqual(self.client.get("/api/articles/1/comments").status_code, 401)
+
     def test_digest_uses_recent_articles_without_read_ids(self):
         main.db.save_articles([{"url": "https://habr.com/ru/post/1/", "title": "Умный дом", "source": "Хабр", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Zigbee", "content_text": "Текст", "content_type": "industry", "tags": []}])
+        main.db.save_comments(1, [{"external_id": "1", "author_name": "Reader", "text": "COMMENT_ONLY", "url": "https://habr.com/ru/post/1/#comment_1", "published_at": "2026-05-10T13:00:00+00:00"}], total=1)
         self.assertEqual(self.client.get("/api/digest").status_code, 404)
         with patch("app.main.summarize_articles", new=AsyncMock(return_value="## Россия\n- Свежая новость")) as summary:
             response = self.client.post("/api/summarize", json={})
@@ -111,6 +130,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.json()["articles"], 1)
         self.assertFalse(response.json()["telegram"]["sent"])
         summary.assert_awaited_once()
+        self.assertNotIn("comments", summary.await_args.args[0][0])
+        self.assertNotIn("COMMENT_ONLY", response.json()["markdown"])
         saved = self.client.get("/api/digest")
         self.assertEqual(saved.status_code, 200)
         self.assertIn("Свежая новость", saved.json()["markdown"])
@@ -139,6 +160,32 @@ class AutomaticDigestTests(unittest.IsolatedAsyncioTestCase):
                     main.db.get_setting("source_catalog_fingerprint"),
                     main.source_catalog_fingerprint(),
                 )
+            finally:
+                main.db = previous_db
+
+
+class CommentsJobTests(unittest.IsolatedAsyncioTestCase):
+    async def test_comments_job_is_independent_and_continues_after_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            previous_db = main.db
+            main.db = main.Database(Path(temp) / "comments.db")
+            try:
+                articles = [
+                    {"url": "https://habr.com/ru/post/1/", "title": "Умный дом", "source": "Хабр", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Zigbee", "content_text": "Текст", "content_type": "industry", "tags": []},
+                    {"url": "https://habr.com/ru/post/2/", "title": "Домофон", "source": "Хабр", "published_at": "2026-05-11T12:00:00+00:00", "summary": "СКУД", "content_text": "Текст", "content_type": "industry", "tags": []},
+                ]
+                main.db.save_articles(articles)
+                result = {"status": "ok", "total": 1, "comments": [{"external_id": "1", "author_name": "Reader", "text": "Public", "url": "https://habr.com/ru/post/2/#comment_1", "published_at": "2026-05-11T13:00:00+00:00", "parent_external_id": ""}]}
+                async def collect_comments(article):
+                    if article["url"].endswith("/1/"):
+                        raise RuntimeError("temporary")
+                    return result
+                with patch("app.main.parser.collect_comments", new=AsyncMock(side_effect=collect_comments)) as collect:
+                    await main.run_comments()
+                self.assertEqual(collect.await_count, 2)
+                self.assertEqual(main.db.list_comments(2)["items"][0]["text"], "Public")
+                self.assertEqual(main.db.get_setting("last_comments_run_status"), "partial")
+                self.assertIsNone(main.db.stats()["last_run"])
             finally:
                 main.db = previous_db
 

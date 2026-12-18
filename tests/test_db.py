@@ -112,5 +112,43 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual({item["content_type"] for item in legacy_ux}, {"ux"})
 
 
+    def test_comments_are_deduplicated_updated_and_limited(self):
+        self.db.save_articles([article(), article(2, "Домофон и СКУД", "https://habr.com/ru/post/2/")])
+        comments = [{
+            "external_id": str(index), "author_name": f"user{index}", "text": f"comment {index}",
+            "url": f"https://habr.com/ru/post/1/#comment_{index}",
+            "published_at": f"2026-12-{index:02d}T10:00:00+00:00", "parent_external_id": "",
+        } for index in range(1, 13)]
+        self.assertEqual(self.db.save_comments(1, comments, total=12), 10)
+        updated = dict(comments[0], text="updated text")
+        self.db.save_comments(1, [updated], total=12)
+        result = self.db.list_comments(1, limit=100)
+        self.assertEqual(len(result["items"]), 10)
+        self.assertEqual(result["count"], 12)
+        self.assertEqual(result["items"][0]["external_id"], "10")
+        first = self.db.list_comments(1)
+        self.assertNotIn("email", first["items"][0])
+        with self.db.connect() as connection:
+            stored_first = connection.execute("SELECT text FROM comments WHERE article_id=1 AND external_id='1'").fetchone()[0]
+        self.assertEqual(stored_first, "updated text")
+        self.db.save_comments(2, [dict(comments[0], external_id="other")], total=1)
+        self.assertEqual(len(self.db.list_comments(2)["items"]), 1)
+        self.assertEqual(len(self.db.list_comments(1)["items"]), 10)
+        self.assertEqual(self.db.stats()["stored_comments"], 11)
+        self.assertEqual(self.db.stats()["articles_with_comments"], 2)
+        metadata = self.db.list_articles({"ids": [1]})["items"][0]
+        self.assertEqual(metadata["comment_count"], 12)
+        self.assertEqual(metadata["comments_status"], "ok")
+
+    def test_comment_candidates_skip_unsupported_and_telegram(self):
+        telegram = article(2, "Пост девелопера", "https://t.me/developer/1")
+        wordpress = article(3, "Новость WordPress", "https://example.com/news/1")
+        self.db.save_articles([article(), telegram, wordpress])
+        self.db.mark_comments(3, "unsupported")
+        candidates = self.db.comment_candidates(10)
+        self.assertEqual([item["id"] for item in candidates], [1])
+        self.assertIsNone(self.db.list_comments(999))
+
+
 if __name__ == "__main__":
     unittest.main()
