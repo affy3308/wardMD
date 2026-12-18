@@ -7,7 +7,7 @@ import feedparser
 import httpx
 
 from app.keywords import SOURCES
-from app.parser import NewsParser, clean_article_title, diagnostic_url, make_article, parse_date, smart_truncate, structured_html_text
+from app.parser import NewsParser, clean_article_title, diagnostic_url, make_article, parse_date, public_image_url, smart_truncate, structured_html_text
 from deploy.diagnose_telegram import inspect_response
 from deploy.fetch_fonts import FONT_NAMES, install_fonts
 
@@ -131,6 +131,27 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(smart_truncate("alpha beta gamma delta", 14), "alpha beta…")
         self.assertEqual(clean_article_title("Событие 01.01.2027!."), "Событие")
 
+    def test_televox_empty_previews_keep_effective_dates_and_clean_publication_dates(self):
+        parser = NewsParser.__new__(NewsParser)
+        html = """<div class='row'><div class='col-sm-12'><a class='news-link' href='/novosti/tariffs.html'>
+        <div class='h3 news-title'>Индексация тарифных планов с 12.01.2027г.</div>
+        <div class='text-dark'></div><div class='text-muted'>11 декабря 2026</div></a></div>
+        <div class='col-sm-12'><a class='news-link' href='/novosti/promo.html'>
+        <div class='h3 news-title'>Новогодняя акция для абонентов</div>
+        <div class='text-dark'>Содержательный анонс акции.</div><div class='text-muted'>3 декабря 2026</div></a></div></div>"""
+        source = {"name": "Телевокс — новости", "url": "https://televox.online/novosti/", "country": "RU", "language": "ru", "scope": "russia"}
+        items, _ = parser._html_items(html, source)
+        self.assertEqual(items[0]["title"], "Индексация тарифных планов с 12.01.2027г.")
+        self.assertEqual(items[0]["summary"], "")
+        self.assertEqual(items[1]["title"], "Новогодняя акция для абонентов")
+        self.assertEqual(items[1]["summary"], "Содержательный анонс акции.")
+        self.assertEqual(clean_article_title("График работы с 31.12.2026г. по 10.01.2027г."), "График работы с 31.12.2026г. по 10.01.2027г.")
+        self.assertEqual(public_image_url("", "https://televox.online/novosti/tariffs.html"), "")
+        article = "<div class='news-content'><p>Уважаемые абоненты! Публикуем новые тарифы и полные условия изменения стоимости услуг.</p></div>"
+        content, image = NewsParser._article_details(article, "https://televox.online/novosti/tariffs.html")
+        self.assertIn("Публикуем новые тарифы", content)
+        self.assertEqual(image, "")
+
     def test_article_details_extract_og_image_and_clean_structured_body(self):
         html = """<html><head><meta property='og:image' content='/images/bms.jpg'></head><body>
         <header>Телефон и личный кабинет</header><main><article><div class='article-content'>
@@ -185,6 +206,24 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(catalog[name]["url"], url)
             self.assertEqual(catalog[name]["scope"], "russia")
         self.assertEqual(len(catalog), len(SOURCES))
+
+
+class HtmlEnrichmentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_empty_listing_summary_is_replaced_by_article_content(self):
+        parser = NewsParser.__new__(NewsParser)
+        source = {"name": "Телевокс — новости", "url": "https://televox.online/novosti/", "country": "RU", "language": "ru", "scope": "russia"}
+        listing = """<div><a class='news-link' href='/novosti/tariffs.html'>
+        <div class='news-title'>Индексация тарифных планов с 12.01.2027г.</div>
+        <div class='text-dark'></div><div class='text-muted'>11 декабря 2026</div></a></div>"""
+        items, _ = parser._html_items(listing, source)
+        parser.get = AsyncMock(return_value=httpx.Response(
+            200,
+            request=httpx.Request("GET", items[0]["url"]),
+            text="<div class='news-content'><p>Уважаемые абоненты! С 12 января изменяется стоимость тарифных планов. Полные условия приведены в таблице.</p></div>",
+        ))
+        await parser._enrich_html_items(items, source)
+        self.assertIn("С 12 января изменяется стоимость", items[0]["summary"])
+        self.assertNotIn("11 декабря 2026", items[0]["summary"])
 
 
 class TelegramFallbackTests(unittest.IsolatedAsyncioTestCase):

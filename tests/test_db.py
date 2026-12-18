@@ -33,6 +33,20 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(inserted, 0)
         self.assertEqual(self.db.stats()["articles"], 1)
 
+    def test_existing_article_title_and_summary_are_refreshed_from_source(self):
+        url = "https://televox.online/novosti/tariffs.html"
+        broken = article(title="Индексация тарифных планов с", url=url)
+        broken["summary"] = "12.01.2027г.\n\n11 декабря 2026"
+        self.db.save_articles([broken])
+        fixed = article(title="Индексация тарифных планов с 12.01.2027г.", url=url)
+        fixed["summary"] = "Уважаемые абоненты! Публикуем новые тарифы и условия."
+        fixed["content_text"] = fixed["summary"]
+        found, inserted = self.db.save_articles([fixed])
+        self.assertEqual((found, inserted), (1, 0))
+        stored = self.db.list_articles({})["items"][0]
+        self.assertEqual(stored["title"], fixed["title"])
+        self.assertEqual(stored["summary"], fixed["summary"])
+
     def test_favorite_ids_filter(self):
         self.db.save_articles([article(), article(2, "Домофон и СКУД", "https://habr.com/ru/post/2/")])
         result = self.db.list_articles({"ids": [1]})
@@ -159,6 +173,14 @@ class DatabaseTests(unittest.TestCase):
         second = self.db.reclassify_existing()
         self.assertEqual(second["translation_requeued"], 0)
         self.assertEqual(self.db.list_articles({"ids": [1]})["items"][0]["title_ru"], "Heroes II портировано на ZX Evolution")
+
+    def test_parser_refresh_revision_forces_one_catch_up(self):
+        self.db.set_setting("source_catalog_fingerprint", "old")
+        self.db.reclassify_existing()
+        self.assertEqual(self.db.get_setting("source_catalog_fingerprint"), "")
+        self.db.set_setting("source_catalog_fingerprint", "current")
+        self.db.reclassify_existing()
+        self.assertEqual(self.db.get_setting("source_catalog_fingerprint"), "current")
 
     def test_comments_are_deduplicated_updated_and_limited(self):
         self.db.save_articles([article(), article(2, "Домофон и СКУД", "https://habr.com/ru/post/2/")])
