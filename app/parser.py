@@ -12,6 +12,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from app import config
+from app.article_text import compact_preview, display_preview, needs_article_enrichment
 from app.classifier import classify, title_key
 from app.db import Database
 from app.keywords import SEARCH_QUERIES, SOURCES, VC_SECTIONS
@@ -257,7 +258,7 @@ def make_article(
         "title": title,
         "source": source,
         "published_at": published_at,
-        "summary": summary or smart_truncate(content, 700),
+        "summary": display_preview(summary, content),
         "content_text": content or summary,
         "image_url": public_image_url(image_url, url),
         "content_type": result["content_type"],
@@ -708,7 +709,7 @@ class NewsParser:
             post_path = post.get("data-post", "").strip().lstrip("/")
             url = f"https://t.me/{post_path}" if post_path else ""
             items.append(make_article(
-                url, title, source_info["name"], published, smart_truncate(content, 700), content,
+                url, title, source_info["name"], published, compact_preview(content), content,
                 source_info=source_info, image_url=node_image(post, url),
             ))
         return items, old_found
@@ -749,7 +750,7 @@ class NewsParser:
         summary = "\n".join(lines)
         if title and summary.casefold().startswith(title.casefold()):
             summary = summary[len(title):].lstrip(" .:;—–-\n")
-        return smart_truncate(summary, 1400)
+        return compact_preview(summary)
 
     def _html_items(self, text: str, source_info: dict) -> tuple[list[dict | None], bool]:
         soup = self._listing_soup(text)
@@ -854,7 +855,7 @@ class NewsParser:
         base_host = urlparse(source_info["url"]).netloc.lower().removeprefix("www.")
         enriched = 0
         candidates = [item for item in items if item]
-        candidates.sort(key=lambda item: 0 if not item.get("summary", "").strip() or date_only_text(item.get("summary", "")) else 1)
+        candidates.sort(key=lambda item: 0 if needs_article_enrichment(item.get("summary", "")) else 1)
         for item in candidates:
             if enriched >= config.HTML_ARTICLE_ENRICH_LIMIT:
                 break
@@ -869,7 +870,7 @@ class NewsParser:
                 if len(content) >= 40:
                     item["content_text"] = content
                     item["replace_content"] = True
-                    item["summary"] = smart_truncate(content, 700)
+                    item["summary"] = compact_preview(content)
                     result = classify(item["title"], item["summary"], content)
                     item["content_type"] = result["content_type"]
                     item["tags"] = result["tags"]
@@ -882,8 +883,9 @@ class NewsParser:
         meta = soup.select_one("meta[property='og:image'][content], meta[name='og:image'][content], meta[name='twitter:image'][content]")
         image = public_image_url(meta.get("content", "") if meta else "", article_url)
         root = soup.select_one(
-            "[itemprop='articleBody'], .news-content, article .entry-content, article .article-content, "
-            "article .news-detail, article .detail_text, article .detail-text, main article, article"
+            "[itemprop='articleBody'], .news-content, main.page-content .white-box .typography, "
+            "article .entry-content, article .article-content, article .news-detail, article .detail_text, "
+            "article .detail-text, main article, article"
         )
         content = structured_html_text(str(root)) if root else ""
         if len(content) < 40:

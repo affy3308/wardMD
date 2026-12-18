@@ -61,6 +61,52 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(saved["content_text"], cleaned["content_text"])
         self.assertEqual(saved["summary"], cleaned["summary"])
 
+    def test_generic_refresh_does_not_erase_existing_meaningful_summary(self):
+        stored = article()
+        stored["summary"] = "Сохранённый содержательный анонс статьи."
+        stored["content_text"] = stored["summary"]
+        self.db.save_articles([stored])
+        incoming = article()
+        incoming["summary"] = "Подробнее"
+        incoming["content_text"] = "Подробнее"
+        self.db.save_articles([incoming])
+        saved = self.db.list_articles({})["items"][0]
+        self.assertEqual(saved["summary"], stored["summary"])
+
+    def test_legacy_generic_summary_immediately_uses_stored_full_text(self):
+        stored = article()
+        self.db.save_articles([stored])
+        with self.db.connect() as connection:
+            connection.execute(
+                "UPDATE articles SET summary='Подробнее', content_text=? WHERE id=1",
+                ("Полный текст статьи уже сохранён и должен отображаться без перехода в оригинал.",),
+            )
+        saved = self.db.list_articles({})["items"][0]
+        self.assertEqual(saved["summary"], "Полный текст статьи уже сохранён и должен отображаться без перехода в оригинал.")
+        self.assertNotIn("content_text", saved)
+
+    def test_reclassify_compacts_legacy_schedule_preview(self):
+        stored = article()
+        self.db.save_articles([stored])
+        schedule = """График работы на новогодние праздники:
+        Абонентский отдел:
+        с 31.12.2026 по 10.01.2027 - выходной
+        Офис Кантемирова, д. 23
+        31.12.2026 - с 09:00 до 16:00
+        01 и 02 января - выходной
+        03 января - с 09:00 до 18:00
+        07 января - с 09:00 до 18:00"""
+        with self.db.connect() as connection:
+            connection.execute("UPDATE articles SET summary=?, content_text=? WHERE id=1", (schedule, schedule))
+        result = self.db.reclassify_existing()
+        self.assertEqual(result["updated"], 1)
+        saved = self.db.list_articles({})["items"][0]
+        self.assertEqual(
+            saved["summary"],
+            "График работы на новогодние праздники.\n\nПолное расписание — в оригинале материала.",
+        )
+        self.assertNotIn("09:00", saved["summary"])
+
     def test_favorite_ids_filter(self):
         self.db.save_articles([article(), article(2, "Домофон и СКУД", "https://habr.com/ru/post/2/")])
         result = self.db.list_articles({"ids": [1]})
