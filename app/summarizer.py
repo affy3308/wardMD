@@ -9,6 +9,34 @@ class SummaryUnavailable(RuntimeError):
     pass
 
 
+DIGEST_TOPIC_LABELS = {
+    "proptech_и_девелопмент": "PropTech и девелопмент",
+    "умные_здания_и_BMS": "умные здания и BMS",
+    "эксплуатация_и_УК": "эксплуатация и управляющие компании",
+    "железо_и_датчики": "оборудование и датчики",
+    "протоколы_и_DIY": "протоколы и DIY",
+    "домофония_и_СКУД": "домофония и СКУД",
+    "приложения_ЖКХ": "приложения ЖКХ",
+    "бизнес_и_рынок": "бизнес и рынок",
+    "ретро_и_хобби": "ретро и хобби",
+    "разное": "смежные темы",
+}
+
+
+def select_digest_articles(articles: list[dict]) -> list[dict]:
+    russian = [article for article in articles if article.get("scope", "russia") == "russia"][:3]
+    international = [article for article in articles if article.get("scope", "russia") == "international"][:2]
+    return russian + international
+
+
+def _clean_title(value: str) -> str:
+    title = re.sub(r"\s+", " ", value or "").strip()
+    title = re.sub(r"\s+\d{1,2}[.]\d{1,2}[.]\d{4}(?:г[.]?)?\s*[.!?]*\s*$", "", title)
+    title = re.sub(r"\s+\d{1,2}\s+[а-яё.]+\s+\d{4}\s*[.!?]*\s*$", "", title, flags=re.I)
+    title = re.sub(r"([!?])[.]+$", r"\1", title.strip(" —–-"))
+    return re.sub(r"[.]{2,}$", ".", title).strip()
+
+
 def _compact_article_text(article: dict, limit: int = 180) -> str:
     title = article.get("title_ru") or article.get("title") or ""
     candidates = [
@@ -25,7 +53,7 @@ def _compact_article_text(article: dict, limit: int = 180) -> str:
             text = cleaned
             break
     if not text:
-        return "Подробности — в оригинале материала."
+        return ""
     sentences = re.findall(r"[^.!?…]+[.!?…]+|[^.!?…]+$", text)
     if len(sentences) > 2:
         text = " ".join(sentence.strip() for sentence in sentences[:2])
@@ -55,24 +83,32 @@ def _materials(articles: list[dict], scope: str) -> list[str]:
 
 
 def fallback_summary(articles: list[dict]) -> str:
-    def block(scope: str, limit: int) -> list[str]:
-        selected = [article for article in articles if article.get("scope", "russia") == scope][:limit]
+    articles = select_digest_articles(articles)
+
+    def block(scope: str) -> list[str]:
+        selected = [article for article in articles if article.get("scope", "russia") == scope]
         lines = []
         for article in selected:
-            title = article.get("title_ru") or article["title"]
+            title = _clean_title(article.get("title_ru") or article["title"])
             summary = _compact_article_text(article)
-            lines.append(
-                f"- **{title}.** {summary} [Читать: {article['source']}]({article['url']})"
-            )
+            description = f" {summary}" if summary else ""
+            lines.append(f"- **{title}**{description} [Читать: {article['source']}]({article['url']})")
         return lines or ["- Свежих материалов в этом разделе нет."]
 
     russian_count = sum(article.get("scope", "russia") == "russia" for article in articles)
     international_count = len(articles) - russian_count
+    topic_counts: dict[str, int] = {}
+    for article in articles:
+        for tag in article.get("tags", []):
+            topic_counts[tag] = topic_counts.get(tag, 0) + 1
+    topics = sorted(topic_counts, key=lambda tag: (-topic_counts[tag], tag))[:2]
+    topic_text = " и ".join(DIGEST_TOPIC_LABELS.get(tag, tag.replace("_", " ")) for tag in topics)
+    focus = f" Основные темы — {topic_text}: материалы помогают оценить решения с учётом совместимости, внедрения и повседневной эксплуатации." if topic_text else ""
     return "\n".join([
-        "## Россия", *block("russia", 3),
-        "## Другие страны", *block("international", 2),
+        "## Россия", *block("russia"),
+        "## Другие страны", *block("international"),
         "## Главный вывод",
-        f"В подборке {len(articles)} материалов: Россия — {russian_count}, другие страны — {international_count}.",
+        f"В дайджест вошли {len(articles)} материалов: Россия — {russian_count}, другие страны — {international_count}.{focus}",
     ])
 
 
@@ -115,7 +151,9 @@ async def summarize_articles(articles: list[dict]) -> str:
     if not content:
         return fallback_summary(articles)
     content = re.sub(r"^\s*[-*+]\s+\[[ xX]\]\s+", "- ", content, flags=re.M)
-    content = content.replace("✅", "").replace("✔", "").replace("☑", "").strip()
+    content = content.replace("✅", "").replace("✔", "").replace("☑", "")
+    content = content.replace("Подробности — в оригинале материала.", "")
+    content = content.replace("!.**", "!**").replace("?.**", "?**").strip()
     required_sections = ("## Россия", "## Другие страны", "## Главный вывод")
     has_link = re.search(r"\[[^\]]+\]\(https?://[^)]+\)", content)
     if len(content) > 3500 or not has_link or any(section not in content for section in required_sections):

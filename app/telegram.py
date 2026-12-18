@@ -14,7 +14,7 @@ logger = logging.getLogger("wardmd.telegram")
 
 PERIOD_LABELS = {"day": "24 часа", "week": "7 дней", "month": "30 дней", "all": "весь архив"}
 SCOPE_LABELS = {"all": "все страны", "russia": "Россия", "international": "другие страны"}
-TYPE_LABELS = {"all": "все типы", "industry": "индустрия и железо", "ux": "опыт и UX"}
+TYPE_LABELS = {"all": "все типы", "industry": "индустрия и железо", "ux": "опыт и UX", "hobby": "ретро и хобби"}
 TAG_LABELS = {
     "proptech_и_девелопмент": "PropTech и девелопмент",
     "умные_здания_и_BMS": "Умные здания и BMS",
@@ -25,8 +25,9 @@ TAG_LABELS = {
     "приложения_ЖКХ": "Приложения ЖКХ",
     "бизнес_и_рынок": "Бизнес и рынок",
     "разное": "Разное",
+    "ретро_и_хобби": "Ретро и хобби",
 }
-CONTENT_TYPES = ("industry", "ux")
+CONTENT_TYPES = ("industry", "ux", "hobby")
 DEFAULT_PREFERENCES = {
     "period": "week",
     "tags": [],
