@@ -11,6 +11,43 @@ from app.db import Database
 
 logger = logging.getLogger("wardmd.translator")
 
+TECHNICAL_TERMS = (
+    "ZX Evolution", "ZX Spectrum", "Raspberry Pi", "Home Assistant", "MajorDoMo",
+    "Arduino", "ESP32", "ESP8266", "Rust", "MQTT", "Modbus", "KNX", "Zigbee",
+    "Z-Wave", "LoRaWAN", "BACnet", "Linux", "Docker", "PropTech", "BMS", "SCADA",
+    "IoT", "API", "SDK",
+)
+
+
+def protect_technical_terms(text: str) -> tuple[str, dict[str, str]]:
+    protected = {}
+    pattern = re.compile(
+        r"(?<![0-9A-Za-z])(" + "|".join(re.escape(term) for term in TECHNICAL_TERMS) + r")(?![0-9A-Za-z])",
+        flags=re.I,
+    )
+
+    def replace(match: re.Match) -> str:
+        token = f"WARDMDTERM{len(protected)}XQ"
+        protected[token] = match.group(1)
+        return token
+
+    return pattern.sub(replace, text or ""), protected
+
+
+def restore_technical_terms(text: str, protected: dict[str, str]) -> str:
+    restored = text or ""
+    for token, original in protected.items():
+        restored = re.sub(re.escape(token), lambda _: original, restored, flags=re.I)
+    return restored
+
+
+def naturalize_translated_title(original: str, translated: str) -> str:
+    title = translated.strip()
+    if re.search(r"\bported\s+to\b", original or "", flags=re.I):
+        title = re.sub(r"\b(?:войд[её]т|выйдет)\s+(?:на|во?|в)\b", "портировано на", title, flags=re.I)
+        title = re.sub(r"\bбудет\s+(?:портирован[оа]?|перенесен[оа]?)\b", "портировано", title, flags=re.I)
+    return title
+
 
 class TranslationError(RuntimeError):
     pass
@@ -166,7 +203,8 @@ class ArticleTranslator:
             raise TranslationError(f"Локальный бесплатный перевод не выполнен: {exc}{detail}") from exc
 
     async def translate_text(self, text: str, language: str = "en") -> str:
-        chunks = translation_chunks(text, config.FREE_TRANSLATION_CHUNK_CHARS)
+        protected_text, protected = protect_technical_terms(text)
+        chunks = translation_chunks(protected_text, config.FREE_TRANSLATION_CHUNK_CHARS)
         translated_chunks = []
         english = (language or "en").lower().split("-")[0] == "en"
         for index, chunk in enumerate(chunks):
@@ -186,12 +224,16 @@ class ArticleTranslator:
                 translated_chunks.append(await self._translate_local(chunk))
             if index + 1 < len(chunks) and self._web_available and config.FREE_TRANSLATION_DELAY_SECONDS:
                 await asyncio.sleep(config.FREE_TRANSLATION_DELAY_SECONDS)
-        return "\n".join(translated_chunks)
+        return restore_technical_terms("\n".join(translated_chunks), protected)
 
     async def translate_article(self, article: dict) -> dict[str, str]:
         content = (article.get("content_text") or article.get("summary") or "")[:config.TRANSLATION_CONTENT_CHARS]
         language = article.get("language", "en")
-        title_ru = await self.translate_text(article.get("title", ""), language)
+        title = article.get("title", "")
+        title_context = (article.get("summary") or content)[:900]
+        title_payload = f"{title}\n{title_context}" if title_context else title
+        translated_title_payload = await self.translate_text(title_payload, language)
+        title_ru = naturalize_translated_title(title, translated_title_payload.split("\n", 1)[0])
         summary_ru = await self.translate_text(article.get("summary", ""), language)
         content_text_ru = await self.translate_text(content, language)
         if not title_ru or not content_text_ru:

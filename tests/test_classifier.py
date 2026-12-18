@@ -50,6 +50,17 @@ class ClassifierTests(unittest.TestCase):
         self.assertIn("домофония_и_СКУД", intercom["tags"])
         self.assertIn("железо_и_датчики", hardware["tags"])
 
+    def test_retro_zx_game_is_hobby_not_hardware(self):
+        result = classify(
+            "Heroes of Might and Magic II ported to the ZX Evolution",
+            "A completed retro game port for the ZX Spectrum community",
+            "The release uses retro hardware and an emulator",
+        )
+        self.assertTrue(result["relevant"])
+        self.assertEqual(result["tags"], ["ретро_и_хобби"])
+        self.assertNotIn("железо_и_датчики", result["tags"])
+        self.assertIn(result["content_type"], {"industry", "ux"})
+
     def test_title_normalization(self):
         self.assertEqual(title_key("Умный дом: обзор!"), title_key("умный дом обзор"))
 

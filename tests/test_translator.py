@@ -11,6 +11,7 @@ from app.translator import (
     LocalEnglishRussianTranslator,
     TranslationError,
     local_translation_segments,
+    naturalize_translated_title,
     parse_google_translation,
     translation_chunks,
 )
@@ -188,6 +189,25 @@ class TranslatorTests(unittest.IsolatedAsyncioTestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"model")
         self.assertTrue(model_ready(directory))
+
+    async def test_glossary_is_preserved_and_title_uses_article_context(self):
+        client = FakeGoogleClient()
+        self.translator.client = client
+        translated = await self.translator.translate_text("Rust, Arduino, ESP32 and ZX Evolution")
+        self.assertEqual(translated, "Перевод: Rust, Arduino, ESP32 and ZX Evolution")
+        article = foreign_article()
+        article["title"] = "Heroes of Might and Magic II: Ported to the ZX Evolution"
+        article["summary"] = "The completed port is already available for Rust and Arduino developers using ESP32."
+        result = await self.translator.translate_article(article)
+        self.assertIn("Heroes of Might and Magic II: Ported to the", client.calls[1])
+        self.assertIn("The completed port is already available for", client.calls[1])
+        self.assertNotIn("ZX Evolution", client.calls[1])
+        self.assertNotIn(article["summary"], result["title_ru"])
+        self.assertIn("ZX Evolution", result["title_ru"])
+        self.assertEqual(
+            naturalize_translated_title("Ported to the ZX Evolution", "Войдёт в ZX Evolution"),
+            "портировано на ZX Evolution",
+        )
 
     async def test_quota_error_is_public_safe(self):
         error = RuntimeError("org-example <ak-prefix> insufficient balance secret-full")
