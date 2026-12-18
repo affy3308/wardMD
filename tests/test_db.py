@@ -112,6 +112,23 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual({item["content_type"] for item in legacy_ux}, {"ux"})
 
 
+    def test_image_source_and_virtual_hobby_filters(self):
+        regular = article()
+        regular["source"] = "Хабр"
+        retro = article(2, "Heroes of Might and Magic II для ZX Evolution", "https://example.com/retro")
+        retro.update(source="Ретро-блог", content_type="industry", tags=["ретро_и_хобби"], image_url="https://example.com/retro.jpg")
+        self.db.save_articles([regular, retro])
+        filtered = self.db.list_articles({"source": "Ретро-блог"})
+        self.assertEqual(filtered["total"], 1)
+        self.assertEqual(filtered["items"][0]["image_url"], "https://example.com/retro.jpg")
+        hobby = self.db.list_articles({"content_type": "hobby"})
+        self.assertEqual([item["title"] for item in hobby["items"]], [retro["title"]])
+        digest = self.db.filtered_for_digest({"period": "all", "scope": "all", "content_types": ["hobby"], "tags": []})
+        self.assertEqual([item["source"] for item in digest], ["Ретро-блог"])
+        retro["image_url"] = "https://example.com/retro-new.jpg"
+        self.db.save_articles([retro])
+        self.assertEqual(self.db.list_articles({"source": "Ретро-блог"})["items"][0]["image_url"], "https://example.com/retro-new.jpg")
+
     def test_comments_are_deduplicated_updated_and_limited(self):
         self.db.save_articles([article(), article(2, "Домофон и СКУД", "https://habr.com/ru/post/2/")])
         comments = [{

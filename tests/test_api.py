@@ -75,6 +75,17 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(international.json()["items"][0]["translation_status"], "pending")
         self.assertEqual(self.client.get("/api/articles?scope=unknown").status_code, 400)
 
+    def test_article_source_filter_image_and_https_csp(self):
+        main.db.save_articles([
+            {"url": "https://example.com/1", "title": "Первая новость", "source": "Телевокс", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Анонс", "content_text": "Текст", "content_type": "industry", "tags": [], "image_url": "https://example.com/preview.jpg"},
+            {"url": "https://example.com/2", "title": "Вторая новость", "source": "RamNet", "published_at": "2026-05-11T12:00:00+00:00", "summary": "Анонс", "content_text": "Текст", "content_type": "industry", "tags": []},
+        ])
+        response = self.client.get("/api/articles?source=Телевокс")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["total"], 1)
+        self.assertEqual(response.json()["items"][0]["image_url"], "https://example.com/preview.jpg")
+        self.assertIn("img-src 'self' data: https:", response.headers["content-security-policy"])
+
     def test_source_catalog_includes_configured_sources_with_zero_articles(self):
         response = self.client.get("/api/sources")
         self.assertEqual(response.status_code, 200)
@@ -136,6 +147,25 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(saved.status_code, 200)
         self.assertIn("Свежая новость", saved.json()["markdown"])
         self.assertEqual(main.db.get_setting("last_digest_format"), main.DIGEST_FORMAT_VERSION)
+    def test_digest_response_matches_five_visible_articles(self):
+        articles = []
+        for index in range(1, 13):
+            international = index > 8
+            articles.append({
+                "url": f"https://example.com/{index}", "title": f"Материал {index}",
+                "source": "Тест", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Анонс",
+                "content_text": "Текст", "content_type": "industry", "tags": [],
+                "country": "US" if international else "RU", "language": "en" if international else "ru",
+                "scope": "international" if international else "russia",
+            })
+        main.db.save_articles(articles)
+        with patch("app.main.summarize_articles", new=AsyncMock(return_value="Дайджест")) as summary:
+            response = self.client.post("/api/summarize", json={})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["articles"], 5)
+        self.assertEqual(len(response.json()["article_ids"]), 5)
+        self.assertEqual(len(summary.await_args.args[0]), 5)
+        self.assertEqual(main.db.get_setting("last_digest_articles"), "5")
 
 
 class AutomaticDigestTests(unittest.IsolatedAsyncioTestCase):

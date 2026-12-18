@@ -72,6 +72,29 @@ class SummarizerTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(len(result), 1500)
         self.assertNotIn("Событие 4", result)
         self.assertEqual(result.count("Подробное описание"), 6)
+    async def test_fallback_counts_only_five_visible_items_and_cleans_text(self):
+        articles = []
+        for index in range(1, 13):
+            international = index > 9
+            articles.append({
+                "id": index, "scope": "international" if international else "russia",
+                "country": "US" if international else "RU",
+                "title": "Запуск BMS! 01.01.2027!." if index == 1 else f"Событие {index}",
+                "summary": "" if index == 1 else f"Практический смысл события {index}.",
+                "content_text": "", "source": "Тест", "published_at": "2026-01-01T00:00:00+00:00",
+                "url": f"https://example.com/{index}", "tags": ["proptech_и_девелопмент"],
+            })
+        with patch("app.summarizer.config.MOONSHOT_API_KEY", ""):
+            result = await summarize_articles(articles)
+        self.assertEqual(result.count("[Читать:"), 5)
+        self.assertIn("В дайджест вошли 5 материалов", result)
+        self.assertNotIn("12 материалов", result)
+        self.assertNotIn("Подробности — в оригинале материала", result)
+        self.assertNotIn("!.", result)
+        self.assertNotIn("01.01.2027", result)
+        self.assertIn("PropTech и девелопмент", result)
+        self.assertNotIn("Событие 4**", result)
+        self.assertNotIn("Событие 12**", result)
 
 
 if __name__ == "__main__":
