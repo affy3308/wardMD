@@ -99,11 +99,11 @@ def structured_html_text(value: str) -> str:
     if not value:
         return ""
     soup = BeautifulSoup(value, "html.parser")
-    for element in soup(["script", "style", "noscript", "svg", "form", "button"]):
+    for element in soup(["script", "style", "noscript", "svg", "form", "button", "table"]):
         element.decompose()
     for element in soup.find_all("li"):
         element.insert(0, "- ")
-    for element in soup.find_all(["br", "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section", "article"]):
+    for element in soup.find_all(["br", "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article"]):
         element.append("\n")
     return normalize_article_text(soup.get_text(" "), 50000)
 
@@ -868,6 +868,7 @@ class NewsParser:
                     item["image_url"] = image
                 if len(content) >= 40:
                     item["content_text"] = content
+                    item["replace_content"] = True
                     item["summary"] = smart_truncate(content, 700)
                     result = classify(item["title"], item["summary"], content)
                     item["content_type"] = result["content_type"]
