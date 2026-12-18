@@ -43,6 +43,7 @@ COMMENT_FETCH_INTERVAL_HOURS = max(1, int(os.getenv("COMMENT_FETCH_INTERVAL_HOUR
 COMMENT_BATCH_SIZE = max(1, min(100, int(os.getenv("COMMENT_BATCH_SIZE", "30"))))
 COMMENT_LIMIT = max(1, min(10, int(os.getenv("COMMENT_LIMIT", "10"))))
 PARSER_DELAY_SECONDS = max(0.0, float(os.getenv("PARSER_DELAY_SECONDS", "0.8")))
+HTML_ARTICLE_ENRICH_LIMIT = max(0, min(20, int(os.getenv("HTML_ARTICLE_ENRICH_LIMIT", "6"))))
 BACKFILL_MAX_PAGES = max(1, int(os.getenv("BACKFILL_MAX_PAGES", "12")))
 PARSER_PROXY_URLS = _proxy_urls()
 TELEGRAM_RSS_BRIDGE_URL = os.getenv("TELEGRAM_RSS_BRIDGE_URL", "https://rss-bridge.org/bridge01/").strip()

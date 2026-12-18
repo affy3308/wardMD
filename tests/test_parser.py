@@ -3,10 +3,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import feedparser
 import httpx
 
 from app.keywords import SOURCES
-from app.parser import NewsParser, diagnostic_url, make_article, parse_date
+from app.parser import NewsParser, clean_article_title, diagnostic_url, make_article, parse_date, smart_truncate, structured_html_text
 from deploy.diagnose_telegram import inspect_response
 from deploy.fetch_fonts import FONT_NAMES, install_fonts
 
@@ -97,6 +98,62 @@ class ParserTests(unittest.TestCase):
         self.assertFalse(old)
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["url"], "https://example.com/news/matter-sensor")
+
+    def test_html_cards_remove_navigation_duplicates_dates_and_service_pages(self):
+        parser = NewsParser.__new__(NewsParser)
+        html = """<header><a href='/news/header-story'>Служебная ссылка в шапке сайта</a></header>
+        <nav><a href='/dopolnitelnye-uslugi/'>Дополнительные услуги для всех клиентов</a></nav>
+        <main><section class='news-list'>
+        <article><h2><a href='/news/bms'>Новая BMS для жилого комплекса 01.01.2027!.</a></h2>
+        <time datetime='2026-12-01T10:00:00+03:00'></time><p>Первый абзац о диспетчеризации.</p><ul><li>KNX</li><li>Modbus</li></ul></article>
+        <article><h2><a href='/news/bms'>Новая BMS для жилого комплекса 01.01.2027!.</a></h2>
+        <time datetime='2026-12-01T10:00:00+03:00'></time><p>Дубликат карточки.</p></article>
+        <article><h2><a href='/news/intercom'>Обновление домофонов в многоквартирном доме</a></h2>
+        <time datetime='2026-12-02T10:00:00+03:00'></time><p>Отдельная новость про СКУД.</p></article>
+        </section></main><footer><a href='/privacy/'>Политика конфиденциальности компании</a><a href='tel:+7999'>+7 999</a></footer>"""
+        items, old = parser._html_items(html, {"name": "Телевокс", "url": "https://televox.online/novosti/", "country": "RU", "language": "ru", "scope": "russia"})
+        valid = [item for item in items if item]
+        self.assertFalse(old)
+        self.assertEqual(len(valid), 2)
+        self.assertEqual(valid[0]["title"], "Новая BMS для жилого комплекса")
+        self.assertNotIn("01.01.2027", valid[0]["summary"])
+        self.assertNotIn("Новая BMS", valid[0]["summary"])
+        self.assertIn("\n", valid[0]["summary"])
+        self.assertIn("- KNX", valid[0]["summary"])
+        self.assertNotIn("Обновление домофонов", valid[0]["summary"])
+        self.assertFalse(any("Политика" in item["title"] for item in valid))
+
+    def test_structured_text_and_truncation_preserve_readable_boundaries(self):
+        text = structured_html_text("<h2>Заголовок</h2><p>Первый абзац.</p><p>Второй абзац.</p><ul><li>KNX</li><li>Modbus</li></ul>")
+        self.assertIn("Заголовок\n", text)
+        self.assertIn("Первый абзац.\n", text)
+        self.assertIn("- KNX", text)
+        self.assertEqual(smart_truncate("alpha beta gamma delta", 14), "alpha beta…")
+        self.assertEqual(clean_article_title("Событие 01.01.2027!."), "Событие")
+
+    def test_article_details_extract_og_image_and_clean_structured_body(self):
+        html = """<html><head><meta property='og:image' content='/images/bms.jpg'></head><body>
+        <header>Телефон и личный кабинет</header><main><article><div class='article-content'>
+        <h2>Практический выпуск</h2><p>Первый абзац о системе.</p><ul><li>Проверить шлюз</li></ul>
+        </div></article></main><footer>Оплатить</footer></body></html>"""
+        content, image = NewsParser._article_details(html, "https://example.com/news/bms")
+        self.assertEqual(image, "https://example.com/images/bms.jpg")
+        self.assertIn("Первый абзац о системе.\n", content)
+        self.assertIn("- Проверить шлюз", content)
+        self.assertNotIn("личный кабинет", content)
+        self.assertNotIn("Оплатить", content)
+
+    def test_rss_image_and_content_structure_are_preserved(self):
+        parser = NewsParser.__new__(NewsParser)
+        parsed = feedparser.parse("""<rss version='2.0' xmlns:media='http://search.yahoo.com/mrss/'><channel><item>
+        <title>Новая BMS для здания</title><link>https://example.com/news/bms</link>
+        <pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate><media:thumbnail url='https://example.com/bms.jpg'/>
+        <description><![CDATA[<p>Первый абзац.</p><ul><li>Modbus</li></ul>]]></description>
+        </item></channel></rss>""")
+        items, _ = parser._feed_items(parsed, {"name": "Test", "country": "RU", "language": "ru", "scope": "russia"})
+        self.assertEqual(items[0]["image_url"], "https://example.com/bms.jpg")
+        self.assertIn("Первый абзац.\n", items[0]["summary"])
+        self.assertIn("- Modbus", items[0]["summary"])
 
     def test_official_proptech_company_sites_are_polled(self):
         expected = {

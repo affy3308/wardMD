@@ -55,6 +55,18 @@ class TelegramTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             decode_web_preferences("web1_9_0_0_0_1")
 
+    def test_hobby_payload_is_supported_without_changing_legacy_bitmasks(self):
+        legacy = decode_web_preferences("web1_2_1_3_0_0")
+        self.assertEqual(legacy["content_types"], ["industry", "ux"])
+        self.assertEqual(legacy["period"], "month")
+        expected = {
+            "period": "week", "scope": "all", "content_types": ["hobby"],
+            "tags": ["ретро_и_хобби"], "auto": True,
+        }
+        decoded = decode_web_preferences(encode_web_preferences(expected))
+        self.assertEqual(decoded["content_types"], ["hobby"])
+        self.assertEqual(decoded["tags"], ["ретро_и_хобби"])
+
     def test_legacy_single_category_is_normalized(self):
         legacy = normalize_preferences({"content_type": "ux"})
         self.assertEqual(legacy["content_types"], ["ux"])

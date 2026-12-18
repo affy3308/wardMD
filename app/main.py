@@ -21,7 +21,7 @@ from app import config
 from app.db import Database
 from app.keywords import SOURCES
 from app.parser import NewsParser
-from app.summarizer import SummaryUnavailable, summarize_articles
+from app.summarizer import SummaryUnavailable, select_digest_articles, summarize_articles
 from app.telegram import TelegramError, TelegramSender
 from app.translator import ArticleTranslator
 
@@ -45,7 +45,7 @@ login_attempts: dict[str, list[float]] = {}
 action_attempts: dict[str, list[float]] = {}
 ATTEMPTS_TTL_SECONDS = 600
 ATTEMPTS_MAX_KEYS = 1024
-DIGEST_FORMAT_VERSION = "2"
+DIGEST_FORMAT_VERSION = "3"
 
 
 def prune_attempts(store: dict[str, list[float]], now: float) -> None:
@@ -131,7 +131,7 @@ def source_catalog_fingerprint() -> str:
         for item in SOURCES
     ]
     payload = {
-        "collector_version": 2,
+        "collector_version": 3,
         "telegram_rss_bridge": config.TELEGRAM_RSS_BRIDGE_URL,
         "catalog": catalog,
     }
@@ -163,6 +163,7 @@ async def generate_digest(
             articles = await asyncio.to_thread(db.filtered_for_digest, preferences, config.DIGEST_ARTICLE_COUNT)
         else:
             articles = await asyncio.to_thread(db.recent_for_digest, config.DIGEST_ARTICLE_COUNT)
+        articles = select_digest_articles(articles)
         if not articles:
             raise ValueError("Нет материалов по выбранным фильтрам")
         markdown = await summarize_articles(articles)
@@ -352,7 +353,7 @@ async def security_headers(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     if config.COOKIE_SECURE:
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
@@ -476,6 +477,7 @@ async def api_articles(
     scope: str = "all",
     month: str | None = None,
     content_type: str = "all",
+    source: str = "",
     tag: str = "",
     q: str = "",
     favorite_ids: str = "",
@@ -503,7 +505,7 @@ async def api_articles(
             ids = list(dict.fromkeys(int(value) for value in favorite_ids.split(",") if value.strip()))[:500]
         except ValueError as exc:
             raise HTTPException(400, "Неверный список избранного") from exc
-    result = await asyncio.to_thread(db.list_articles, {"from_date": from_date, "to_date": to_date, "scope": scope, "content_type": content_type, "tag": tag, "q": q[:200], "page": page, "ids": ids})
+    result = await asyncio.to_thread(db.list_articles, {"from_date": from_date, "to_date": to_date, "scope": scope, "content_type": content_type, "source": source[:200], "tag": tag, "q": q[:200], "page": page, "ids": ids})
     return result
 
 
