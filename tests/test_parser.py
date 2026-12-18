@@ -131,6 +131,53 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(smart_truncate("alpha beta gamma delta", 14), "alpha beta…")
         self.assertEqual(clean_article_title("Событие 01.01.2027!."), "Событие")
 
+    def test_plain_schedule_is_reduced_to_short_preview(self):
+        content = """График работы на новогодние праздники:
+        Абонентский отдел:
+        Офис Амурская, д. 230
+        с 31.12.2026 по 10.01.2027 - выходной
+        Офис Кантемирова, д. 23
+        31.12.2026 - с 09:00 до 16:00
+        01 и 02 января - выходной
+        03 января - с 09:00 до 18:00
+        с 04 января по 06 января - с 09:00 до 21:00
+        07 января - с 09:00 до 18:00
+        Call-центр:
+        31.12.2026 - с 08:00 до 17:00"""
+        item = make_article(
+            "https://televox.online/novosti/schedule.html", "График работы на праздники", "Телевокс",
+            "2026-12-31T00:00:00+00:00", content, content,
+        )
+        self.assertEqual(
+            item["summary"],
+            "График работы на новогодние праздники.\n\nПолное расписание — в оригинале материала.",
+        )
+        self.assertNotIn("09:00", item["summary"])
+        self.assertNotIn("Офис Амурская", item["summary"])
+        self.assertIn("03 января", item["content_text"])
+
+    def test_plain_tariff_dump_keeps_explanatory_prose(self):
+        content = """Уважаемые абоненты! С 12 января изменится абонентская плата из-за роста затрат на инфраструктуру.
+        Тариф
+        Новая абонентская плата с 12.01.2027
+        Эталон
+        990
+        Идеальный
+        1 320
+        ТелевоксТВ
+        750
+        Умный двор
+        770
+        Благодарим за понимание."""
+        item = make_article(
+            "https://televox.online/novosti/tariffs.html", "Индексация тарифных планов", "Телевокс",
+            "2026-12-11T00:00:00+00:00", content, content,
+        )
+        self.assertIn("роста затрат на инфраструктуру", item["summary"])
+        self.assertIn("Благодарим за понимание", item["summary"])
+        self.assertNotIn("Эталон", item["summary"])
+        self.assertNotIn("1 320", item["summary"])
+
     def test_televox_empty_previews_keep_effective_dates_and_clean_publication_dates(self):
         parser = NewsParser.__new__(NewsParser)
         html = """<div class='row'><div class='col-sm-12'><a class='news-link' href='/novosti/tariffs.html'>
@@ -179,6 +226,25 @@ class ParserTests(unittest.TestCase):
         self.assertIn("- Проверить шлюз", content)
         self.assertNotIn("личный кабинет", content)
         self.assertNotIn("Оплатить", content)
+
+    def test_ramnet_typography_body_is_enriched_and_compacted(self):
+        html = """<main class='page-content'><div class='white-box'><div class='typography'>
+        <p>График работы с 12 по 14 июня.</p>
+        <p>Поздравляем всех с наступающим праздником — Днём России!</p>
+        <p>Абонентский отдел: с 09:00 до 21:00</p>
+        <p>+7(496)465-99-99</p>
+        <p>Техническая поддержка: круглосуточно, технический перерыв с 03:00 до 05:00.</p>
+        <p>Мы всегда на связи, чтобы оперативно решать проблемы и обеспечивать доступ к стабильному интернету.</p>
+        </div></div></main>"""
+        content, _ = NewsParser._article_details(html, "https://ramnet.ru/o-kompanii/novosti/novosti-kompanii/grafik12_14June/")
+        item = make_article(
+            "https://ramnet.ru/o-kompanii/novosti/novosti-kompanii/grafik12_14June/",
+            "График работы с 12 по 14 июня.", "RamNet — новости", "2026-06-10T00:00:00+00:00", "Подробнее", content,
+        )
+        self.assertIn("Поздравляем всех", item["summary"])
+        self.assertIn("Мы всегда на связи", item["summary"])
+        self.assertNotIn("465-99-99", item["summary"])
+        self.assertNotIn("09:00", item["summary"])
 
     def test_rss_image_and_content_structure_are_preserved(self):
         parser = NewsParser.__new__(NewsParser)
@@ -241,6 +307,28 @@ class HtmlEnrichmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("С 12 января изменяется стоимость", items[0]["summary"])
         self.assertNotIn("11 декабря 2026", items[0]["summary"])
         self.assertTrue(items[0]["replace_content"])
+
+    async def test_generic_preview_is_enriched_before_regular_listing_summary(self):
+        parser = NewsParser.__new__(NewsParser)
+        source = {"name": "RamNet — новости", "url": "https://ramnet.ru/o-kompanii/novosti/", "country": "RU", "language": "ru", "scope": "russia"}
+        regular = make_article(
+            "https://ramnet.ru/o-kompanii/novosti/regular/", "Обычная новость компании", source["name"],
+            "2026-12-10T00:00:00+00:00", "Содержательный анонс из списка новостей.",
+        )
+        generic = make_article(
+            "https://ramnet.ru/o-kompanii/novosti/generic/", "Новость с пустым анонсом", source["name"],
+            "2026-12-11T00:00:00+00:00", "Подробнее",
+        )
+        parser.get = AsyncMock(return_value=httpx.Response(
+            200,
+            request=httpx.Request("GET", generic["url"]),
+            text="<article><div class='article-content'><p>Полный текст статьи загружен сразу при сборе новостей.</p></div></article>",
+        ))
+        with patch("app.parser.config.HTML_ARTICLE_ENRICH_LIMIT", 1):
+            await parser._enrich_html_items([regular, generic], source)
+        parser.get.assert_awaited_once_with(generic["url"])
+        self.assertIn("Полный текст статьи", generic["summary"])
+        self.assertEqual(regular["summary"], "Содержательный анонс из списка новостей.")
 
 
 class TelegramFallbackTests(unittest.IsolatedAsyncioTestCase):
