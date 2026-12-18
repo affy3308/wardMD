@@ -47,6 +47,20 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(stored["title"], fixed["title"])
         self.assertEqual(stored["summary"], fixed["summary"])
 
+    def test_enriched_article_replaces_longer_table_dump(self):
+        stored = article()
+        stored["content_text"] = "Содержательный абзац.\nТариф\nЭталон\n990\nИдеальный\n1 320\nУмный двор\n770"
+        stored["summary"] = stored["content_text"]
+        self.db.save_articles([stored])
+        cleaned = article()
+        cleaned["content_text"] = "Содержательный абзац без таблицы."
+        cleaned["summary"] = cleaned["content_text"]
+        cleaned["replace_content"] = True
+        self.db.save_articles([cleaned])
+        saved = self.db.get_articles([1])[0]
+        self.assertEqual(saved["content_text"], cleaned["content_text"])
+        self.assertEqual(saved["summary"], cleaned["summary"])
+
     def test_favorite_ids_filter(self):
         self.db.save_articles([article(), article(2, "Домофон и СКУД", "https://habr.com/ru/post/2/")])
         result = self.db.list_articles({"ids": [1]})
