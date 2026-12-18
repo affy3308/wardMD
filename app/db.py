@@ -1,9 +1,44 @@
+import html
 import json
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 
 from app.classifier import classify, title_key
+
+
+STORED_SERVICE_TITLES = {
+    "политика конфиденциальности", "дополнительные услуги", "личный кабинет", "оплатить",
+    "пользовательское соглашение", "новости", "о компании", "контакты", "вакансии",
+    "документы", "для бизнеса", "помощь", "подключиться", "подключение", "техподдержка",
+    "интернет", "телевидение", "акции", "умный двор",
+}
+STORED_SERVICE_PATH = re.compile(
+    r"/(?:about|contacts?|privacy|policy|cookies?|login|register|members|sitemap|services?|uslugi|dopolnitelnye-uslugi)(?:/|$|[.-])",
+    re.I,
+)
+TRANSLATION_REFRESH_VERSION = "pdf-glossary-v1"
+TRANSLATION_REFRESH_TERMS = re.compile(
+    r"(?<![0-9A-Za-z])(?:ZX Evolution|ZX Spectrum|Raspberry Pi|Home Assistant|MajorDoMo|Arduino|ESP32|ESP8266|Rust|MQTT|Modbus|KNX|Zigbee|Z-Wave|LoRaWAN|BACnet|Linux|Docker|PropTech|BMS|SCADA|IoT|API|SDK|Ported\s+to)(?![0-9A-Za-z])",
+    re.I,
+)
+
+
+def clean_stored_title(value: str) -> str:
+    title = html.unescape(" ".join((value or "").split()))
+    title = re.sub(r"^(?:Copy of\s+)+", "", title, flags=re.I).strip()
+    title = re.sub(r"\s+\d{1,2}\s+[а-яё.]+\s+\d{4}\s*[.!?]*\s*$", "", title, flags=re.I)
+    title = re.sub(r"\s+\d{1,2}[.]\d{1,2}[.]\d{4}(?:г[.]?)?\s*[.!?]*\s*$", "", title, flags=re.I)
+    title = title.strip(" —–-")
+    title = re.sub(r"([!?])[.]+$", r"\1", title)
+    return re.sub(r"[.]{2,}$", ".", title).strip()
+
+
+def stored_service_page(title: str, url: str) -> bool:
+    normalized = clean_stored_title(title).casefold()
+    return normalized in STORED_SERVICE_TITLES or bool(STORED_SERVICE_PATH.search(urlparse(url).path))
 
 
 def utc_now() -> str:
@@ -386,19 +421,61 @@ class Database:
 
     def reclassify_existing(self) -> dict[str, int]:
         updated = 0
+        removed = 0
+        translation_requeued = 0
         with self.connect() as connection:
-            rows = connection.execute("SELECT id, title, summary, content_text, content_type, tags_json FROM articles").fetchall()
+            rows = connection.execute(
+                "SELECT id, title, title_key, url, summary, content_text, content_type, tags_json FROM articles ORDER BY id"
+            ).fetchall()
+            existing_keys = {row["title_key"] for row in rows}
             for row in rows:
-                result = classify(row["title"], row["summary"], row["content_text"])
+                if stored_service_page(row["title"], row["url"]):
+                    connection.execute("DELETE FROM articles WHERE id=?", (row["id"],))
+                    existing_keys.discard(row["title_key"])
+                    removed += 1
+                    continue
+                title = clean_stored_title(row["title"]) or row["title"]
+                key = title_key(title)
+                if key != row["title_key"] and key in existing_keys:
+                    connection.execute("DELETE FROM articles WHERE id=?", (row["id"],))
+                    existing_keys.discard(row["title_key"])
+                    removed += 1
+                    continue
+                result = classify(title, row["summary"], row["content_text"])
                 tags_json = json.dumps(result["tags"], ensure_ascii=False)
-                if row["content_type"] != result["content_type"] or row["tags_json"] != tags_json:
+                if (
+                    row["title"] != title or row["title_key"] != key
+                    or row["content_type"] != result["content_type"] or row["tags_json"] != tags_json
+                ):
                     connection.execute(
-                        "UPDATE articles SET content_type=?, tags_json=?, updated_at=? WHERE id=?",
-                        (result["content_type"], tags_json, utc_now(), row["id"]),
+                        "UPDATE articles SET title=?, title_key=?, content_type=?, tags_json=?, updated_at=? WHERE id=?",
+                        (title, key, result["content_type"], tags_json, utc_now(), row["id"]),
                     )
+                    existing_keys.discard(row["title_key"])
+                    existing_keys.add(key)
                     updated += 1
+            revision = connection.execute(
+                "SELECT value FROM settings WHERE key='translation_refresh_version'"
+            ).fetchone()
+            if not revision or revision["value"] != TRANSLATION_REFRESH_VERSION:
+                translated = connection.execute(
+                    "SELECT id, title, summary FROM articles WHERE scope='international' AND language<>'ru' AND translation_status='translated'"
+                ).fetchall()
+                for row in translated:
+                    if not TRANSLATION_REFRESH_TERMS.search(f"{row['title']}\n{row['summary']}"):
+                        continue
+                    connection.execute(
+                        """UPDATE articles SET title_ru='', summary_ru='', content_text_ru='',
+                           translation_status='pending', translation_error='', updated_at=? WHERE id=?""",
+                        (utc_now(), row["id"]),
+                    )
+                    translation_requeued += 1
+                connection.execute(
+                    "INSERT INTO settings(key, value) VALUES ('translation_refresh_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (TRANSLATION_REFRESH_VERSION,),
+                )
             connection.commit()
-        return {"removed": 0, "updated": updated}
+        return {"removed": removed, "updated": updated, "translation_requeued": translation_requeued}
 
     def pending_translations(self, limit: int = 20) -> list[dict]:
         with self.connect() as connection:
