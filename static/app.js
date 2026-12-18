@@ -7,7 +7,7 @@ const storage = {
   set(key, value) { localStorage.setItem(key, JSON.stringify(value)); },
 };
 const state = {
-  period: "year", scope: "all", month: "", type: "all", tag: "", q: "", page: 1, pageSize: 40,
+  period: "year", scope: "all", month: "", type: "all", source: "", tag: "", q: "", page: 1, pageSize: 40,
   total: 0, articles: [], read: new Set(storage.get("wardmd:read")), favorites: new Set(storage.get("wardmd:fav")),
   favoritesOnly: false, loading: false, summary: "", status: null, sources: [],
 };
@@ -56,8 +56,11 @@ function setRead(id, value) {
   saveSets();
   const article = $(`article[data-id="${id}"]`);
   article?.classList.toggle("read", value);
-  const checkbox = article?.querySelector(".read-toggle input");
-  if (checkbox) checkbox.checked = value;
+  const tags = article?.querySelector(".article-tags");
+  let badge = tags?.querySelector(".read-badge");
+  if (value && tags && !badge) {
+    badge = document.createElement("span"); badge.className = "read-badge"; badge.textContent = "ПРОЧИТАНО"; tags.append(badge);
+  } else if (!value) badge?.remove();
   updateReadCount();
 }
 function toggleFavorite(id, button) {
@@ -118,11 +121,15 @@ function articleElement(article) {
   const node = document.createElement("article");
   node.className = `article${state.read.has(article.id) ? " read" : ""}`;
   node.dataset.id = article.id;
+  const retro = article.tags.includes("ретро_и_хобби");
   const top = document.createElement("div"); top.className = "article-top";
   const kind = document.createElement("span");
-  kind.className = `content-kind ${article.content_type}`;
-  kind.textContent = article.content_type === "ux" ? "Опыт / UX" : "Индустрия / железо";
-  const source = document.createElement("span"); source.textContent = article.source;
+  kind.className = `content-kind ${retro ? "hobby" : article.content_type}`;
+  kind.textContent = retro ? "Ретро / хобби" : article.content_type === "ux" ? "Опыт / UX" : "Индустрия / железо";
+  const source = document.createElement("button"); source.type = "button"; source.className = "source-filter";
+  source.textContent = article.source; source.title = `Показать материалы: ${article.source}`;
+  source.setAttribute("aria-pressed", String(state.source === article.source));
+  source.addEventListener("click", () => selectSource(article.source));
   const date = document.createElement("time"); date.className = "article-date"; date.dateTime = article.published_at; date.textContent = formatDate(article.published_at);
   top.append(kind);
   if (article.scope === "international") {
@@ -149,13 +156,16 @@ function articleElement(article) {
   favorite.textContent = state.favorites.has(article.id) ? "★ В избранном" : "☆ В избранное";
   favorite.setAttribute("aria-pressed", String(state.favorites.has(article.id)));
   favorite.addEventListener("click", () => { toggleFavorite(article.id, favorite); favorite.textContent = state.favorites.has(article.id) ? "★ В избранном" : "☆ В избранное"; });
-  const readLabel = document.createElement("label"); readLabel.className = "read-toggle";
-  const checkbox = document.createElement("input"); checkbox.type = "checkbox"; checkbox.checked = state.read.has(article.id);
-  checkbox.addEventListener("change", () => setRead(article.id, checkbox.checked));
-  const readText = document.createElement("span"); readText.textContent = "Прочитано";
-  readLabel.append(checkbox, readText);
-  actions.append(original, favorite, readLabel);
-  node.append(top, title, originalTitle, summary, tags, actions);
+  actions.append(original, favorite);
+  node.append(top);
+  if (typeof article.image_url === "string" && article.image_url.startsWith("https://")) {
+    const preview = document.createElement("a"); preview.className = "article-preview"; preview.href = article.url; preview.target = "_blank"; preview.rel = "noopener"; preview.setAttribute("aria-label", "Открыть оригинал материала");
+    preview.addEventListener("click", () => setRead(article.id, true));
+    const image = document.createElement("img"); image.src = article.image_url; image.alt = ""; image.loading = "lazy"; image.decoding = "async"; image.referrerPolicy = "no-referrer";
+    image.addEventListener("error", () => preview.remove(), { once: true });
+    preview.append(image); node.append(preview);
+  }
+  node.append(title, originalTitle, summary, tags, actions);
   const comments = commentsElement(article);
   if (comments) node.append(comments);
   return node;
@@ -178,8 +188,12 @@ function renderLoading() {
     item.append(line); container.append(item);
   }
 }
+function selectSource(source) {
+  state.source = source || ""; state.page = 1;
+  updateActiveFilter(); loadArticles(); loadStatus();
+}
 function queryString() {
-  const params = new URLSearchParams({ period: state.period, scope: state.scope, content_type: state.type, tag: state.tag, q: state.q, page: state.page });
+  const params = new URLSearchParams({ period: state.period, scope: state.scope, content_type: state.type, source: state.source, tag: state.tag, q: state.q, page: state.page });
   if (state.period === "month" && state.month) params.set("month", state.month);
   if (state.favoritesOnly) params.set("favorite_ids", [...state.favorites].join(","));
   return params;
@@ -200,17 +214,18 @@ async function loadArticles() {
 function updateActiveFilter() {
   const parts = [];
   if (state.q) parts.push(`Поиск: ${state.q}`);
+  if (state.source) parts.push(`Источник: ${state.source}`);
   if (state.tag) parts.push(`#${state.tag}`);
   if (state.favoritesOnly) parts.push("Только избранное");
   const node = $("#active-filter"); node.hidden = parts.length === 0; node.textContent = parts.join(" · ");
 }
 function resetFilters() {
-  state.period = "year"; state.month = ""; state.type = "all"; state.tag = ""; state.q = ""; state.page = 1; state.favoritesOnly = false;
+  state.period = "year"; state.month = ""; state.type = "all"; state.source = ""; state.tag = ""; state.q = ""; state.page = 1; state.favoritesOnly = false;
   $("#search-input").value = ""; $("#month-input").value = ""; $("#month-input").hidden = true; $("#favorites-only").checked = false;
   $$("#period-filter button").forEach((button) => button.classList.toggle("active", button.dataset.period === "year"));
   $$("#type-filter button").forEach((button) => button.classList.toggle("active", button.dataset.type === "all"));
   $$("#tag-filter button").forEach((button) => button.classList.toggle("active", button.dataset.tag === ""));
-  updateActiveFilter(); loadArticles();
+  updateActiveFilter(); loadArticles(); loadStatus();
 }
 async function loadStatus() {
   try {
@@ -236,7 +251,9 @@ async function loadStatus() {
     $("#source-total").textContent = `${visibleSources.length} из ${data.configured_sources?.[state.scope] ?? scopedSources.length}`;
     const sources = $("#source-list"); sources.replaceChildren();
     visibleSources.forEach((source) => {
-      const row = document.createElement("div"); row.className = "source-row";
+      const row = document.createElement("button"); row.type = "button"; row.className = "source-row source-filter";
+      row.title = `Показать материалы: ${source.source}`; row.setAttribute("aria-pressed", String(state.source === source.source));
+      row.addEventListener("click", () => selectSource(source.source));
       const name = document.createElement("span"); name.textContent = source.source;
       const count = document.createElement("b"); count.textContent = source.count;
       row.append(name, count); sources.append(row);
@@ -290,8 +307,14 @@ async function loadSources() {
     showToast(error.message, true);
   }
 }
+function syncDialogLock() {
+  document.body.classList.toggle("dialog-open", Boolean(document.querySelector("dialog[open]")));
+}
+function openDialog(dialog) {
+  dialog.showModal(); syncDialogLock();
+}
 function openSources() {
-  $("#sources-dialog").showModal();
+  openDialog($("#sources-dialog"));
   loadSources();
 }
 async function refresh() {
@@ -374,7 +397,7 @@ function showSummary(data) {
   $("#send-summary").disabled = false;
 }
 async function openSummary() {
-  $("#summary-dialog").showModal();
+  openDialog($("#summary-dialog"));
   $("#markdown-output").replaceChildren();
   $("#summary-status").textContent = "";
   $("#summary-loading").hidden = false;
@@ -415,7 +438,7 @@ async function sendSummary() {
 const SUBSCRIPTION_TAGS = [
   "proptech_и_девелопмент", "умные_здания_и_BMS", "эксплуатация_и_УК",
   "железо_и_датчики", "протоколы_и_DIY", "домофония_и_СКУД",
-  "приложения_ЖКХ", "бизнес_и_рынок", "разное",
+  "приложения_ЖКХ", "бизнес_и_рынок", "разное", "ретро_и_хобби",
 ];
 function subscriptionPayload() {
   const form = $("#subscription-form");
@@ -424,7 +447,7 @@ function subscriptionPayload() {
   const scope = ["all", "russia", "international"].indexOf(data.get("scope") || "all");
   const categories = data.getAll("content_types");
   const topics = data.getAll("tags");
-  const typeMask = ["industry", "ux"].reduce((mask, key, index) => categories.includes(key) ? mask | (1 << index) : mask, 0);
+  const typeMask = ["industry", "ux", "hobby"].reduce((mask, key, index) => categories.includes(key) ? mask | (1 << index) : mask, 0);
   const tagMask = SUBSCRIPTION_TAGS.reduce((mask, key, index) => topics.includes(key) ? mask | (1 << index) : mask, 0);
   const automatic = form.elements.auto.checked ? 1 : 0;
   return `web1_${Math.max(0, period)}_${Math.max(0, scope)}_${typeMask.toString(16)}_${tagMask.toString(16)}_${automatic}`;
@@ -441,7 +464,7 @@ function updateSubscriptionLink() {
 }
 function openSubscription() {
   updateSubscriptionLink();
-  $("#subscription-dialog").showModal();
+  openDialog($("#subscription-dialog"));
 }
 
 $("#scope-tabs").addEventListener("click", (event) => {
@@ -487,6 +510,7 @@ $("#close-subscription").addEventListener("click", () => $("#subscription-dialog
 $("#subscription-dialog").addEventListener("click", (event) => { if (event.target === $("#subscription-dialog")) $("#subscription-dialog").close(); });
 $("#subscription-form").addEventListener("change", updateSubscriptionLink);
 $("#subscription-link").addEventListener("click", updateSubscriptionLink);
+$$("dialog").forEach((dialog) => dialog.addEventListener("close", syncDialogLock));
 
 updateReadCount();
 Promise.all([loadStatus(), loadArticles()]);
