@@ -67,6 +67,53 @@ function toggleFavorite(id, button) {
   button.setAttribute("aria-pressed", String(state.favorites.has(id)));
   if (state.favoritesOnly) loadArticles();
 }
+function commentsElement(article) {
+  if (!Number(article.comment_count)) return null;
+  const details = document.createElement("details");
+  details.className = "article-comments";
+  const summary = document.createElement("summary");
+  const label = document.createElement("span"); label.textContent = `Комментарии · ${article.comment_count}`;
+  const limit = document.createElement("small"); limit.textContent = "последние 10";
+  summary.append(label, limit);
+  const body = document.createElement("div"); body.className = "comments-list";
+  details.append(summary, body);
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loaded) return;
+    const loading = document.createElement("p"); loading.className = "comments-status"; loading.textContent = "Загружаем комментарии…";
+    body.replaceChildren(loading);
+    try {
+      const data = await api(`/api/articles/${article.id}/comments`);
+      const fragment = document.createDocumentFragment();
+      data.items.forEach((comment) => {
+        const item = document.createElement("div"); item.className = "comment-item";
+        const header = document.createElement("div"); header.className = "comment-meta";
+        const author = document.createElement("strong"); author.textContent = comment.author_name || "Без имени";
+        header.append(author);
+        if (comment.published_at) {
+          const date = document.createElement("time"); date.dateTime = comment.published_at; date.textContent = formatDate(comment.published_at);
+          header.append(date);
+        }
+        if (comment.url) {
+          const link = document.createElement("a"); link.href = comment.url; link.target = "_blank"; link.rel = "noopener"; link.textContent = "Оригинал ↗";
+          header.append(link);
+        }
+        const text = document.createElement("p"); text.className = "comment-text"; text.textContent = comment.text;
+        item.append(header, text); fragment.append(item);
+      });
+      if (!data.items.length) {
+        const empty = document.createElement("p"); empty.className = "comments-status"; empty.textContent = "Комментарии ещё не загружены.";
+        fragment.append(empty);
+      }
+      body.replaceChildren(fragment);
+      label.textContent = `Комментарии · ${data.count}`;
+      details.dataset.loaded = "true";
+    } catch (error) {
+      const message = document.createElement("p"); message.className = "comments-status error"; message.textContent = error.message;
+      body.replaceChildren(message);
+    }
+  });
+  return details;
+}
 function articleElement(article) {
   const node = document.createElement("article");
   node.className = `article${state.read.has(article.id) ? " read" : ""}`;
@@ -109,6 +156,8 @@ function articleElement(article) {
   readLabel.append(checkbox, readText);
   actions.append(original, favorite, readLabel);
   node.append(top, title, originalTitle, summary, tags, actions);
+  const comments = commentsElement(article);
+  if (comments) node.append(comments);
   return node;
 }
 function renderArticles() {

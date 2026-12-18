@@ -95,6 +95,21 @@ h1,h2,p{margin-top:0}
 .read-toggle{display:inline-flex;align-items:center;gap:8px;min-height:40px;margin-left:auto;color:var(--muted);font-size:13px;cursor:pointer}
 .read-toggle input{width:18px;height:18px;accent-color:var(--mint)}
 .read-badge{color:var(--mint);font:500 10px var(--font-mono);letter-spacing:.5px}
+.article-comments{margin-top:14px;border-top:1px solid var(--line)}
+.article-comments>summary{display:flex;align-items:center;gap:12px;min-height:44px;color:var(--muted);font:500 12px var(--font-mono);cursor:pointer;list-style:none}
+.article-comments>summary::-webkit-details-marker{display:none}
+.article-comments>summary small{margin-left:auto;color:var(--muted);font:400 10px var(--font-mono)}
+.article-comments>summary:after{content:"+";color:var(--cyan);font-size:18px}
+.article-comments[open]>summary:after{content:"−"}
+.article-comments[open]>summary{color:var(--text)}
+.comments-list{padding:0 0 4px}
+.comment-item{padding:14px 0;border-top:1px dashed var(--line)}
+.comment-meta{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;color:var(--muted);font:400 11px var(--font-mono)}
+.comment-meta strong{color:var(--cyan);font-weight:500}
+.comment-meta a{margin-left:auto;white-space:nowrap}
+.comment-text{margin:8px 0 0;color:var(--muted);font-size:14px;line-height:1.6;white-space:pre-line;overflow-wrap:anywhere}
+.comments-status{margin:12px 0;color:var(--muted);font-size:13px}
+.comments-status.error{color:var(--red)}
 .pagination{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:24px}
 .pagination span{color:var(--muted);font:400 12px var(--font-mono)}
 .empty-state{margin-top:24px;padding:40px 24px;border:1px dashed var(--line);text-align:left}

@@ -5,7 +5,7 @@ import random
 import re
 from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
-from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlunsplit
 
 import feedparser
 import httpx
@@ -24,7 +24,7 @@ USER_AGENTS = [
 MONTHS = {
     "января": 1, "февраля": 2, "марта": 3, "апреля": 4, "мая": 5, "июня": 6,
     "июля": 7, "августа": 8, "сентября": 9, "октября": 10, "ноября": 11, "декабря": 12,
-    "январь": 1, "февраль": 2, "март": 3, "апрель": 4, "июнь": 6, "июль": 7,
+    "январь": 1, "февраль": 2, "март": 3, "апрель": 4, "май": 5, "июнь": 6, "июль": 7,
     "август": 8, "сентябрь": 9, "октябрь": 10, "ноябрь": 11, "декабрь": 12,
     "january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
     "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
@@ -207,6 +207,157 @@ class NewsParser:
                 last_error = exc
                 logger.debug("Request through %s failed for %s: %s", label, urlparse(url).netloc, exc)
         raise last_error or RuntimeError(f"No request channels available for {url}")
+
+    async def collect_comments(self, article: dict) -> dict:
+        article_url = article["url"]
+        host = urlparse(article_url).netloc.lower().removeprefix("www.")
+        if host == "t.me":
+            return {"status": "unsupported", "comments": [], "total": 0}
+        try:
+            if host == "habr.com":
+                comments_url = self._habr_comments_url(article_url)
+                if not comments_url:
+                    return {"status": "unsupported", "comments": [], "total": 0}
+                response = await self.get(comments_url)
+                comments, total = self._habr_comments(response.text, article_url)
+                return {"status": "ok", "comments": comments, "total": total}
+            return await self._wordpress_comments(article_url)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in {400, 401, 403, 404}:
+                return {"status": "unsupported", "comments": [], "total": 0}
+            raise
+
+    @staticmethod
+    def _habr_comments_url(article_url: str) -> str | None:
+        parts = urlsplit(article_url)
+        path = re.sub(r"/comments/?$", "/", parts.path)
+        if not re.search(r"/(?:articles|post|company/[^/]+/blog)/\d+/?$", path):
+            return None
+        return urlunsplit((parts.scheme, parts.netloc, path.rstrip("/") + "/comments/", "", ""))
+
+    @staticmethod
+    def _public_comment_url(value: str, fallback: str) -> str:
+        parsed = urlparse(value or "")
+        return value if parsed.scheme in {"http", "https"} and parsed.netloc else fallback
+
+    def _habr_comments(self, text: str, article_url: str) -> tuple[list[dict], int]:
+        soup = BeautifulSoup(text, "html.parser")
+        nodes = soup.select("[data-comment-body]") or soup.select(".comment_item")
+        article_base = self._habr_comments_url(article_url) or article_url
+        article_base = re.sub(r"/comments/?$", "/", article_base)
+        comments: list[dict] = []
+        seen: set[str] = set()
+        latest_at_level: dict[int, str] = {}
+        for node in nodes:
+            external_id = str(node.get("data-comment-body") or node.get("id") or "").strip()
+            external_id = re.sub(r"^(?:comment[_-])", "", external_id)
+            body = node.select_one(".tm-comment__body-content, .message.html_format, .message, .comment__message")
+            comment_text = clean_html(str(body))[:10000] if body else ""
+            if not external_id or not comment_text or external_id in seen:
+                continue
+            seen.add(external_id)
+            author = node.select_one(".tm-user-info__username, .comment-item__username, .comment__username, .username")
+            time_node = node.select_one("time[datetime], time[title]")
+            published = parse_date((time_node.get("datetime") or time_node.get("title")) if time_node else None)
+            level = 0
+            for class_name in node.get("class", []):
+                match = re.search(r"indent_l-(\d+)", class_name)
+                if match:
+                    level = int(match.group(1))
+                    break
+            parent_id = latest_at_level.get(level - 1, "") if level > 0 else ""
+            latest_at_level[level] = external_id
+            for old_level in [key for key in latest_at_level if key > level]:
+                latest_at_level.pop(old_level, None)
+            fallback = f"{article_base}#comment_{external_id}"
+            link = node.select_one(".tm-comment-thread__comment-link[href], a[href*='#comment']")
+            href = urljoin(article_base, link.get("href", "")) if link else fallback
+            comments.append({
+                "external_id": external_id,
+                "author_name": clean_html(author.get_text(" ", strip=True))[:160] if author else "",
+                "text": comment_text,
+                "url": self._public_comment_url(href, fallback),
+                "published_at": published,
+                "parent_external_id": parent_id,
+            })
+        comments.sort(key=lambda item: item["published_at"] or "", reverse=True)
+        count_node = soup.select_one(".tm-comments-wrapper__comments-count")
+        count_match = re.search(r"\d+", count_node.get_text(" ", strip=True)) if count_node else None
+        total = int(count_match.group()) if count_match else len(comments)
+        return comments[:config.COMMENT_LIMIT], total
+
+    async def _wordpress_comments(self, article_url: str) -> dict:
+        article_response = await self.get(article_url)
+        api_base, post_id = self._wordpress_discovery(article_response.text, str(article_response.url))
+        if not api_base or not post_id:
+            return {"status": "unsupported", "comments": [], "total": 0}
+        article_host = urlparse(str(article_response.url)).netloc.lower().removeprefix("www.")
+        api_host = urlparse(api_base).netloc.lower().removeprefix("www.")
+        if urlparse(api_base).scheme not in {"http", "https"} or not api_host or api_host != article_host:
+            return {"status": "unsupported", "comments": [], "total": 0}
+        parts = urlsplit(api_base)
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        if "rest_route" in query:
+            query["rest_route"] = "/wp/v2/comments"
+            endpoint = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
+        else:
+            endpoint = urljoin(api_base.rstrip("/") + "/", "wp/v2/comments")
+        response = await self.get(endpoint, params={
+            "post": post_id,
+            "per_page": config.COMMENT_LIMIT,
+            "order": "desc",
+            "orderby": "date_gmt",
+            "_fields": "id,author_name,content,date_gmt,link,parent",
+        })
+        payload = response.json()
+        if not isinstance(payload, list):
+            raise ValueError("WordPress comments response is not a list")
+        comments = []
+        for item in payload:
+            external_id = str(item.get("id") or "").strip()
+            raw_content = item.get("content", {})
+            rendered = raw_content.get("rendered", "") if isinstance(raw_content, dict) else str(raw_content)
+            comment_text = clean_html(rendered)[:10000]
+            if not external_id or not comment_text:
+                continue
+            fallback = f"{article_url.split('#', 1)[0]}#comment-{external_id}"
+            parent = str(item.get("parent") or "").strip()
+            comments.append({
+                "external_id": external_id,
+                "author_name": clean_html(str(item.get("author_name") or ""))[:160],
+                "text": comment_text,
+                "url": self._public_comment_url(str(item.get("link") or ""), fallback),
+                "published_at": parse_date(item.get("date_gmt")),
+                "parent_external_id": "" if parent == "0" else parent,
+            })
+        try:
+            total = int(response.headers.get("X-WP-Total", len(comments)))
+        except (TypeError, ValueError):
+            total = len(comments)
+        return {"status": "ok", "comments": comments[:config.COMMENT_LIMIT], "total": max(0, total)}
+
+    @staticmethod
+    def _wordpress_discovery(text: str, article_url: str) -> tuple[str, str]:
+        soup = BeautifulSoup(text, "html.parser")
+        api_base = ""
+        post_id = ""
+        for link in soup.select("link[href]"):
+            rel = link.get("rel", [])
+            rel_values = rel if isinstance(rel, list) else str(rel).split()
+            href = link.get("href", "")
+            if "https://api.w.org/" in rel_values:
+                api_base = urljoin(article_url, href)
+            if "shortlink" in rel_values:
+                post_id = (parse_qs(urlparse(urljoin(article_url, href)).query).get("p") or [""])[0]
+        if not post_id:
+            candidates = ([soup.body] if soup.body else []) + soup.select("article")
+            for node in candidates:
+                classes = " ".join(node.get("class", []))
+                match = re.search(r"(?:^|\s)postid-(\d+)(?:\s|$)", classes) or re.search(r"(?:^|\s)post-(\d+)(?:\s|$)", classes)
+                if match:
+                    post_id = match.group(1)
+                    break
+        return api_base, post_id
 
     async def collect(self, backfill: bool = False) -> list[dict]:
         articles: dict[str, dict] = {}

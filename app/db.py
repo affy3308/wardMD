@@ -75,6 +75,9 @@ class Database:
                 "content_text_ru": "TEXT NOT NULL DEFAULT ''",
                 "translation_status": "TEXT NOT NULL DEFAULT 'not_required'",
                 "translation_error": "TEXT NOT NULL DEFAULT ''",
+                "comment_count": "INTEGER NOT NULL DEFAULT 0",
+                "comments_updated_at": "TEXT",
+                "comments_status": "TEXT NOT NULL DEFAULT 'pending'",
             }
             for name, definition in additions.items():
                 if name not in columns:
@@ -85,6 +88,21 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_articles_type ON articles(content_type, published_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_articles_scope ON articles(scope, published_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_articles_translation ON articles(translation_status, updated_at);
+                CREATE INDEX IF NOT EXISTS idx_articles_comments ON articles(comments_status, comments_updated_at, published_at DESC);
+                CREATE TABLE IF NOT EXISTS comments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+                    external_id TEXT NOT NULL,
+                    author_name TEXT NOT NULL DEFAULT '',
+                    text TEXT NOT NULL,
+                    url TEXT NOT NULL DEFAULT '',
+                    published_at TEXT,
+                    parent_external_id TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(article_id, external_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_comments_article ON comments(article_id, published_at DESC, id DESC);
                 """
             )
 
@@ -182,12 +200,96 @@ class Database:
             total = connection.execute(f"SELECT COUNT(*) FROM articles WHERE {where}", params).fetchone()[0]
             rows = connection.execute(
                 f"""SELECT id, url, title, title_ru, source, published_at, summary, summary_ru,
-                           content_type, tags_json, country, language, scope, translation_status
+                           content_type, tags_json, country, language, scope, translation_status,
+                           comment_count, comments_updated_at, comments_status
                     FROM articles WHERE {where}
                     ORDER BY published_at DESC, id DESC LIMIT ? OFFSET ?""",
                 (*params, page_size, (page - 1) * page_size),
             ).fetchall()
         return {"items": [self._article(row) for row in rows], "total": total, "page": page, "page_size": page_size}
+
+    def comment_candidates(self, limit: int = 30) -> list[dict]:
+        limit = max(1, min(100, int(limit)))
+        with self.connect() as connection:
+            rows = connection.execute(
+                """SELECT id, url, title, source, published_at, comments_status
+                   FROM articles
+                   WHERE comments_status<>'unsupported' AND url NOT LIKE 'https://t.me/%'
+                   ORDER BY CASE WHEN comments_updated_at IS NULL THEN 0 ELSE 1 END,
+                            CASE WHEN url LIKE 'https://habr.com/%' THEN 0 ELSE 1 END,
+                            comments_updated_at, published_at DESC, id DESC
+                   LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_comments(self, article_id: int, comments: list[dict], total: int | None = None, limit: int = 10) -> int:
+        limit = max(1, min(10, int(limit)))
+        selected = [
+            comment for comment in comments
+            if str(comment.get("external_id") or "").strip() and str(comment.get("text") or "").strip()
+        ][:limit]
+        now = utc_now()
+        with self.connect() as connection:
+            for comment in selected:
+                external_id = str(comment.get("external_id") or "").strip()
+                text = str(comment.get("text") or "").strip()
+                if not external_id or not text:
+                    continue
+                connection.execute(
+                    """INSERT INTO comments(
+                           article_id, external_id, author_name, text, url, published_at,
+                           parent_external_id, created_at, updated_at
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(article_id, external_id) DO UPDATE SET
+                           author_name=excluded.author_name, text=excluded.text, url=excluded.url,
+                           published_at=excluded.published_at, parent_external_id=excluded.parent_external_id,
+                           updated_at=excluded.updated_at""",
+                    (
+                        article_id, external_id[:160], str(comment.get("author_name") or "")[:160],
+                        text[:10000], str(comment.get("url") or "")[:2000], comment.get("published_at"),
+                        str(comment.get("parent_external_id") or "")[:160], now, now,
+                    ),
+                )
+            count = max(0, int(total)) if total is not None else len(selected)
+            connection.execute(
+                """UPDATE articles SET comment_count=?, comments_status='ok', comments_updated_at=?
+                   WHERE id=?""",
+                (count, now, article_id),
+            )
+            connection.commit()
+        return len(selected)
+
+    def mark_comments(self, article_id: int, status: str) -> None:
+        if status not in {"unsupported", "error"}:
+            raise ValueError("Unsupported comments status")
+        with self.connect() as connection:
+            connection.execute(
+                "UPDATE articles SET comments_status=?, comments_updated_at=? WHERE id=?",
+                (status, utc_now(), article_id),
+            )
+
+    def list_comments(self, article_id: int, limit: int = 10) -> dict | None:
+        limit = max(1, min(10, int(limit)))
+        with self.connect() as connection:
+            article = connection.execute(
+                "SELECT id, comment_count, comments_updated_at, comments_status FROM articles WHERE id=?",
+                (article_id,),
+            ).fetchone()
+            if not article:
+                return None
+            rows = connection.execute(
+                """SELECT external_id, author_name, text, url, published_at, parent_external_id
+                   FROM comments WHERE article_id=?
+                   ORDER BY published_at DESC, id DESC LIMIT ?""",
+                (article_id, limit),
+            ).fetchall()
+        return {
+            "items": [dict(row) for row in rows],
+            "count": article["comment_count"],
+            "updated_at": article["comments_updated_at"],
+            "status": article["comments_status"],
+        }
 
     def get_articles(self, ids: list[int]) -> list[dict]:
         if not ids:
@@ -321,10 +423,16 @@ class Database:
                    ORDER BY updated_at DESC, id DESC LIMIT 3"""
             ).fetchall()
             sources = connection.execute("SELECT source, scope, COUNT(*) AS count FROM articles GROUP BY source, scope ORDER BY count DESC").fetchall()
+            stored_comments = connection.execute("SELECT COUNT(*) FROM comments").fetchone()[0]
+            articles_with_comments = connection.execute("SELECT COUNT(*) FROM articles WHERE comment_count>0").fetchone()[0]
+            comments_updated_at = connection.execute("SELECT MAX(comments_updated_at) FROM articles").fetchone()[0]
             last = connection.execute("SELECT * FROM fetch_runs ORDER BY id DESC LIMIT 1").fetchone()
         scope_counts = {row["scope"]: row["count"] for row in scopes}
         return {
             "articles": total,
+            "stored_comments": stored_comments,
+            "articles_with_comments": articles_with_comments,
+            "comments_updated_at": comments_updated_at,
             "today": today,
             "russia": scope_counts.get("russia", 0),
             "international": scope_counts.get("international", 0),

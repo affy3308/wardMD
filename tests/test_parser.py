@@ -207,6 +207,107 @@ class HabrSearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(params["order_by"], "date")
 
 
+class CommentParserTests(unittest.IsolatedAsyncioTestCase):
+    async def test_habr_comments_are_cleaned_limited_and_linked(self):
+        parser = NewsParser.__new__(NewsParser)
+        nodes = []
+        for index in range(1, 13):
+            level = index - 1
+            nodes.append(f"""<div class='tm-comment-thread__indent_l-{level}' data-comment-body='{index}'>
+            <a class='tm-user-info__username'>user{index}</a>
+            <a class='tm-comment-thread__comment-link' href='#comment_{index}'><time datetime='2026-12-{index:02d}T10:00:00Z'></time></a>
+            <div class='tm-comment__body-content'><p>Комментарий {index}</p><script>privateData()</script></div></div>""")
+        html = f"<span class='tm-comments-wrapper__comments-count'>12</span>{''.join(nodes)}"
+        comments, total = parser._habr_comments(html, "https://habr.com/ru/articles/1119348/")
+        self.assertEqual(total, 12)
+        self.assertEqual(len(comments), 10)
+        self.assertEqual(comments[0]["external_id"], "12")
+        self.assertEqual(comments[0]["parent_external_id"], "11")
+        self.assertEqual(comments[0]["url"], "https://habr.com/ru/articles/1119348/#comment_12")
+        self.assertNotIn("privateData", comments[0]["text"])
+        self.assertTrue(all("email" not in item and "ip" not in item for item in comments))
+
+    async def test_legacy_habr_comment_markup_is_supported(self):
+        parser = NewsParser.__new__(NewsParser)
+        html = """<div class='comment_item' id='comment_99'>
+        <a class='comment-item__username'>legacy</a><time datetime='2026-12-01T10:00:00Z'></time>
+        <div class='message html_format'>Старая разметка</div></div>"""
+        comments, total = parser._habr_comments(html, "https://habr.com/ru/post/123/")
+        self.assertEqual(total, 1)
+        self.assertEqual(comments[0]["external_id"], "99")
+        self.assertEqual(comments[0]["author_name"], "legacy")
+        self.assertEqual(comments[0]["text"], "Старая разметка")
+
+    async def test_habr_collection_uses_public_comments_page(self):
+        parser = NewsParser.__new__(NewsParser)
+        response = httpx.Response(
+            200, request=httpx.Request("GET", "https://habr.com/ru/articles/1119348/comments/"),
+            text="<span class='tm-comments-wrapper__comments-count'>0</span>",
+        )
+        parser.get = AsyncMock(return_value=response)
+        result = await parser.collect_comments({"url": "https://habr.com/ru/articles/1119348/"})
+        self.assertEqual(result["status"], "ok")
+        parser.get.assert_awaited_once_with("https://habr.com/ru/articles/1119348/comments/")
+
+    async def test_wordpress_discovery_and_public_fields(self):
+        parser = NewsParser.__new__(NewsParser)
+        article_html = """<html><head>
+        <link rel='https://api.w.org/' href='https://example.com/wp-json/'>
+        <link rel='shortlink' href='https://example.com/?p=42'></head>
+        <body class='postid-42'></body></html>"""
+        article_response = httpx.Response(
+            200, request=httpx.Request("GET", "https://example.com/news/matter"), text=article_html,
+        )
+        comments_response = httpx.Response(
+            200, request=httpx.Request("GET", "https://example.com/wp-json/wp/v2/comments"),
+            headers={"X-WP-Total": "11"},
+            json=[{
+                "id": 7, "author_name": "Reader", "author_email": "private@example.com",
+                "author_ip": "192.0.2.1", "content": {"rendered": "<p>Useful&nbsp;comment</p><script>hidden()</script>"},
+                "date_gmt": "2026-12-17T10:00:00", "link": "https://example.com/news/matter#comment-7", "parent": 0,
+            }],
+        )
+        parser.get = AsyncMock(side_effect=[article_response, comments_response])
+        result = await parser.collect_comments({"url": "https://example.com/news/matter"})
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["total"], 11)
+        self.assertEqual(len(result["comments"]), 1)
+        comment = result["comments"][0]
+        self.assertEqual(comment["text"], "Useful comment")
+        self.assertNotIn("author_email", comment)
+        self.assertNotIn("author_ip", comment)
+        self.assertNotIn("hidden", comment["text"])
+        request = parser.get.await_args_list[1]
+        self.assertEqual(request.args[0], "https://example.com/wp-json/wp/v2/comments")
+        self.assertEqual(request.kwargs["params"]["post"], "42")
+        self.assertEqual(request.kwargs["params"]["per_page"], 10)
+        self.assertNotIn("author_email", request.kwargs["params"]["_fields"])
+        self.assertNotIn("author_ip", request.kwargs["params"]["_fields"])
+
+    async def test_wordpress_api_cannot_redirect_collection_to_another_host(self):
+        parser = NewsParser.__new__(NewsParser)
+        response = httpx.Response(
+            200, request=httpx.Request("GET", "https://example.com/news/matter"),
+            text="<link rel='https://api.w.org/' href='http://169.254.169.254/wp-json/'><body class='postid-42'>",
+        )
+        parser.get = AsyncMock(return_value=response)
+        result = await parser.collect_comments({"url": "https://example.com/news/matter"})
+        self.assertEqual(result["status"], "unsupported")
+        self.assertEqual(parser.get.await_count, 1)
+
+    async def test_disabled_wordpress_comments_do_not_fail_collection(self):
+        parser = NewsParser.__new__(NewsParser)
+        article_response = httpx.Response(
+            200, request=httpx.Request("GET", "https://example.com/news/matter"),
+            text="<link rel='https://api.w.org/' href='https://example.com/wp-json/'><body class='postid-42'>",
+        )
+        request = httpx.Request("GET", "https://example.com/wp-json/wp/v2/comments")
+        denied = httpx.HTTPStatusError("denied", request=request, response=httpx.Response(403, request=request))
+        parser.get = AsyncMock(side_effect=[article_response, denied])
+        result = await parser.collect_comments({"url": "https://example.com/news/matter"})
+        self.assertEqual(result, {"status": "unsupported", "comments": [], "total": 0})
+
+
 class ProxyFallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_direct_failure_retries_through_proxy(self):
         parser = NewsParser.__new__(NewsParser)
