@@ -78,6 +78,7 @@ class Database:
                 "comment_count": "INTEGER NOT NULL DEFAULT 0",
                 "comments_updated_at": "TEXT",
                 "comments_status": "TEXT NOT NULL DEFAULT 'pending'",
+                "image_url": "TEXT NOT NULL DEFAULT ''",
             }
             for name, definition in additions.items():
                 if name not in columns:
@@ -87,6 +88,7 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_articles_published ON articles(published_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_articles_type ON articles(content_type, published_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_articles_scope ON articles(scope, published_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_articles_source ON articles(source, published_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_articles_translation ON articles(translation_status, updated_at);
                 CREATE INDEX IF NOT EXISTS idx_articles_comments ON articles(comments_status, comments_updated_at, published_at DESC);
                 CREATE TABLE IF NOT EXISTS comments (
@@ -132,9 +134,9 @@ class Database:
                     INSERT INTO articles(
                         url, title, title_key, source, published_at, summary, content_text,
                         content_type, tags_json, country, language, scope, title_ru, summary_ru,
-                        content_text_ru, translation_status, translation_error, created_at, updated_at
+                        content_text_ru, translation_status, translation_error, image_url, created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT DO NOTHING
                     """,
                     (
@@ -142,7 +144,8 @@ class Database:
                         article.get("summary", ""), article.get("content_text", ""), article["content_type"],
                         json.dumps(article.get("tags", []), ensure_ascii=False), article.get("country", "RU"),
                         language, scope, article.get("title_ru", ""), article.get("summary_ru", ""),
-                        article.get("content_text_ru", ""), status, article.get("translation_error", ""), now, now,
+                        article.get("content_text_ru", ""), status, article.get("translation_error", ""),
+                        article.get("image_url", ""), now, now,
                     ),
                 )
                 inserted += max(cursor.rowcount, 0)
@@ -151,14 +154,15 @@ class Database:
                         """
                         UPDATE articles SET source=?, published_at=?, summary=?, country=?, language=?, scope=?,
                             content_text=CASE WHEN length(?) > length(content_text) THEN ? ELSE content_text END,
-                            content_type=?, tags_json=?, updated_at=?
+                            content_type=?, tags_json=?, image_url=CASE WHEN ?<>'' THEN ? ELSE image_url END, updated_at=?
                         WHERE url=? OR title_key=?
                         """,
                         (
                             article["source"], article["published_at"], article.get("summary", ""),
                             article.get("country", "RU"), language, scope, article.get("content_text", ""),
                             article.get("content_text", ""), article["content_type"],
-                            json.dumps(article.get("tags", []), ensure_ascii=False), now, article["url"], key,
+                            json.dumps(article.get("tags", []), ensure_ascii=False),
+                            article.get("image_url", ""), article.get("image_url", ""), now, article["url"], key,
                         ),
                     )
             connection.commit()
@@ -176,9 +180,14 @@ class Database:
         if filters.get("to_date"):
             clauses.append("published_at < ?")
             params.append(filters["to_date"])
-        if filters.get("content_type") in {"industry", "ux"}:
+        if filters.get("content_type") == "hobby":
+            clauses.append("EXISTS (SELECT 1 FROM json_each(articles.tags_json) WHERE json_each.value = 'ретро_и_хобби')")
+        elif filters.get("content_type") in {"industry", "ux"}:
             clauses.append("content_type = ?")
             params.append(filters["content_type"])
+        if filters.get("source"):
+            clauses.append("source = ?")
+            params.append(str(filters["source"]).strip())
         if filters.get("tag"):
             clauses.append("EXISTS (SELECT 1 FROM json_each(articles.tags_json) WHERE json_each.value = ?)")
             params.append(filters["tag"])
@@ -201,7 +210,7 @@ class Database:
             rows = connection.execute(
                 f"""SELECT id, url, title, title_ru, source, published_at, summary, summary_ru,
                            content_type, tags_json, country, language, scope, translation_status,
-                           comment_count, comments_updated_at, comments_status
+                           comment_count, comments_updated_at, comments_status, image_url
                     FROM articles WHERE {where}
                     ORDER BY published_at DESC, id DESC LIMIT ? OFFSET ?""",
                 (*params, page_size, (page - 1) * page_size),
@@ -319,14 +328,20 @@ class Database:
         if isinstance(raw_content_types, list):
             content_types = [
                 item for item in dict.fromkeys(raw_content_types)
-                if item in {"industry", "ux"}
+                if item in {"industry", "ux", "hobby"}
             ]
         else:
             legacy_type = preferences.get("content_type", "all")
-            content_types = [legacy_type] if legacy_type in {"industry", "ux"} else []
+            content_types = [legacy_type] if legacy_type in {"industry", "ux", "hobby"} else []
         if content_types:
-            clauses.append(f"content_type IN ({','.join('?' for _ in content_types)})")
-            params.extend(content_types)
+            regular_types = [item for item in content_types if item != "hobby"]
+            type_clauses = []
+            if regular_types:
+                type_clauses.append(f"content_type IN ({','.join('?' for _ in regular_types)})")
+                params.extend(regular_types)
+            if "hobby" in content_types:
+                type_clauses.append("EXISTS (SELECT 1 FROM json_each(articles.tags_json) WHERE json_each.value = 'ретро_и_хобби')")
+            clauses.append("(" + " OR ".join(type_clauses) + ")")
         tags = list(dict.fromkeys(preferences.get("tags") or []))
         if tags:
             tag_clauses = []
