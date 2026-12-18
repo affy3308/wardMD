@@ -42,6 +42,91 @@ def clean_html(value: str) -> str:
     return " ".join(soup.get_text(" ", strip=True).split())
 
 
+def smart_truncate(value: str, limit: int) -> str:
+    value = (value or "").strip()
+    if len(value) <= limit:
+        return value
+    excerpt = value[:limit + 1]
+    sentence_end = max(excerpt.rfind(mark) for mark in (".", "!", "?", "…", "\n"))
+    if sentence_end >= limit // 2:
+        return excerpt[:sentence_end + 1].strip()
+    word_end = excerpt.rfind(" ", 0, limit)
+    if word_end > 0:
+        return excerpt[:word_end].rstrip(" ,;:—–-") + "…"
+    return value
+
+
+def normalize_article_text(value: str, limit: int) -> str:
+    value = html.unescape(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines = [" ".join(line.split()) for line in value.split("\n")]
+    text = "\n".join(lines)
+    text = re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", text)
+    return smart_truncate(text.strip(), limit)
+
+
+def clean_article_title(value: str) -> str:
+    title = html.unescape(" ".join((value or "").split()))
+    title = re.sub(r"^(?:Copy of\s+)+", "", title, flags=re.I).strip()
+    title = re.sub(r"\s+\d{1,2}\s+[а-яё.]+\s+\d{4}\s*[.!?]*\s*$", "", title, flags=re.I)
+    title = re.sub(r"\s+\d{1,2}[.]\d{1,2}[.]\d{4}(?:г[.]?)?\s*[.!?]*\s*$", "", title, flags=re.I)
+    title = title.strip(" —–-")
+    title = re.sub(r"([!?])[.]+$", r"\1", title)
+    return re.sub(r"[.]{2,}$", ".", title).strip()
+
+
+def structured_html_text(value: str) -> str:
+    if not value:
+        return ""
+    soup = BeautifulSoup(value, "html.parser")
+    for element in soup(["script", "style", "noscript", "svg", "form", "button"]):
+        element.decompose()
+    for element in soup.find_all("li"):
+        element.insert(0, "- ")
+    for element in soup.find_all(["br", "p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "section", "article"]):
+        element.append("\n")
+    return normalize_article_text(soup.get_text(" "), 50000)
+
+
+def public_image_url(value: str, base_url: str = "") -> str:
+    absolute = urljoin(base_url, html.unescape((value or "").strip()))
+    parsed = urlparse(absolute)
+    return absolute if parsed.scheme == "https" and parsed.netloc else ""
+
+
+def entry_image(entry: dict, raw_content: str, base_url: str) -> str:
+    for key in ("media_content", "media_thumbnail"):
+        for candidate in entry.get(key, []):
+            image = public_image_url(candidate.get("url", ""), base_url)
+            if image:
+                return image
+    for candidate in list(entry.get("enclosures", [])) + list(entry.get("links", [])):
+        if "image" in str(candidate.get("type", "")).lower():
+            image = public_image_url(candidate.get("href") or candidate.get("url") or "", base_url)
+            if image:
+                return image
+    soup = BeautifulSoup(raw_content or entry.get("summary", ""), "html.parser")
+    node = soup.select_one("img[src], img[data-src]")
+    return public_image_url((node.get("src") or node.get("data-src")) if node else "", base_url)
+
+
+def node_image(node, base_url: str) -> str:
+    if not node:
+        return ""
+    image = node.select_one("img[src], img[data-src], source[srcset]")
+    if image:
+        value = image.get("src") or image.get("data-src") or image.get("srcset", "").split(" ")[0]
+        result = public_image_url(value, base_url)
+        if result:
+            return result
+    for candidate in node.select("[style]"):
+        match = re.search(r"background(?:-image)?\s*:\s*url\(['\"]?([^)'\"]+)", candidate.get("style", ""), re.I)
+        if match:
+            result = public_image_url(match.group(1), base_url)
+            if result:
+                return result
+    return ""
+
+
 def iso_date(value: datetime | date | None) -> str | None:
     if not value:
         return None
@@ -127,12 +212,12 @@ def make_article(
     content: str = "",
     *,
     source_info: dict | None = None,
+    image_url: str = "",
 ) -> dict | None:
-    title = html.unescape(" ".join((title or "").split()))
-    title = re.sub(r"^(?:Copy of\s+)+", "", title, flags=re.I).strip()
+    title = clean_article_title(title)
     url = html.unescape((url or "").strip())
-    summary = html.unescape(" ".join((summary or "").split()))[:4000]
-    content = html.unescape(" ".join((content or "").split()))[:50000]
+    summary = normalize_article_text(summary, 4000)
+    content = normalize_article_text(content, 50000)
     if not title or not url or not allowed_date(published_at):
         return None
     parsed = urlparse(url)
@@ -148,8 +233,9 @@ def make_article(
         "title": title,
         "source": source,
         "published_at": published_at,
-        "summary": summary or content[:700],
+        "summary": summary or smart_truncate(content, 700),
         "content_text": content or summary,
+        "image_url": public_image_url(image_url, url),
         "content_type": result["content_type"],
         "tags": result["tags"],
         "country": country,
@@ -442,6 +528,8 @@ class NewsParser:
                             logger.info("Discovered feed failed for %s: %s", source_info["name"], exc)
             if not feed_found:
                 items, old_found = self._html_items(response.text, source_info)
+                if page == 1:
+                    await self._enrich_html_items(items, source_info)
             collected.extend(items)
             if old_found or not items:
                 break
@@ -502,11 +590,12 @@ class NewsParser:
                 continue
             content_parts = entry.get("content", [])
             raw_content = "\n".join(part.get("value", "") for part in content_parts)
-            summary = clean_html(entry.get("summary", ""))
-            content = clean_html(raw_content) or summary
+            summary = structured_html_text(entry.get("summary", ""))
+            content = structured_html_text(raw_content) or summary
             items.append(make_article(
                 entry.get("link", ""), entry.get("title", ""), source_info["name"], published,
                 summary, content, source_info=source_info,
+                image_url=entry_image(entry, raw_content, entry.get("link", "")),
             ))
         return items, old_found
 
@@ -518,11 +607,12 @@ class NewsParser:
             if published and not allowed_date(published):
                 old_found = True
                 continue
-            summary = clean_html(post.get("descr") or post.get("text") or "")
-            content = clean_html(post.get("text") or "") or summary
+            summary = structured_html_text(post.get("descr") or post.get("text") or "")
+            content = structured_html_text(post.get("text") or "") or summary
             items.append(make_article(
                 post.get("url") or post.get("directlink") or "", post.get("title", ""), source_info["name"],
                 published, summary, content, source_info=source_info,
+                image_url=post.get("photo") or post.get("image") or post.get("thumb") or "",
             ))
         return items, old_found
 
@@ -587,15 +677,15 @@ class NewsParser:
                 old_found = True
                 continue
             lines = [line.strip() for line in text_node.get_text("\n", strip=True).splitlines() if line.strip()]
-            content = clean_html(str(text_node))
+            content = structured_html_text(str(text_node))
             if not lines or not content:
                 continue
             title = lines[0][:180]
             post_path = post.get("data-post", "").strip().lstrip("/")
             url = f"https://t.me/{post_path}" if post_path else ""
             items.append(make_article(
-                url, title, source_info["name"], published, content[:700], content,
-                source_info=source_info,
+                url, title, source_info["name"], published, smart_truncate(content, 700), content,
+                source_info=source_info, image_url=node_image(post, url),
             ))
         return items, old_found
 
@@ -608,12 +698,52 @@ class NewsParser:
                 return urljoin(str(response.url), link["href"])
         return None
 
-    def _html_items(self, text: str, source_info: dict) -> tuple[list[dict | None], bool]:
+    @staticmethod
+    def _listing_soup(text: str):
         soup = BeautifulSoup(text, "html.parser")
+        noise = (
+            "script, style, noscript, svg, nav, header, footer, aside, form, "
+            "[role='navigation'], [role='banner'], [role='contentinfo'], "
+            ".menu, .navbar, .navigation, .breadcrumb, .breadcrumbs, .cookie, .cookies"
+        )
+        for element in soup.select(noise):
+            element.decompose()
+        return soup
+
+    @staticmethod
+    def _card_summary(container, title: str) -> str:
+        if not container:
+            return ""
+        soup = BeautifulSoup(str(container), "html.parser")
+        for element in soup.select("h1, h2, h3, h4, time, [itemprop='datePublished'], .date, .news-date, .news-item-date"):
+            element.decompose()
+        summary = structured_html_text(str(soup))
+        if title and summary.casefold().startswith(title.casefold()):
+            summary = summary[len(title):].lstrip(" .:;—–-\n")
+        return smart_truncate(summary, 1400)
+
+    def _html_items(self, text: str, source_info: dict) -> tuple[list[dict | None], bool]:
+        soup = self._listing_soup(text)
         items: list[dict | None] = []
         seen_urls: set[str] = set()
+        seen_titles: set[str] = set()
         old_found = False
         base_host = urlparse(source_info["url"]).netloc.lower().removeprefix("www.")
+
+        def add(link, container, published: str) -> None:
+            url = urljoin(source_info["url"], link.get("href", "")).split("#", 1)[0]
+            title = clean_article_title(link.get_text(" ", strip=True))
+            key = title_key(title)
+            if url in seen_urls or not key or key in seen_titles:
+                return
+            seen_urls.add(url)
+            seen_titles.add(key)
+            summary = self._card_summary(container, title)
+            items.append(make_article(
+                url, title, source_info["name"], published, summary,
+                source_info=source_info, image_url=node_image(container, url),
+            ))
+
         for time_node in soup.select("time, [itemprop='datePublished'][content]"):
             raw_date = time_node.get("datetime") or time_node.get("content") or time_node.get_text(" ", strip=True)
             published = parse_date(raw_date)
@@ -623,51 +753,46 @@ class NewsParser:
                 old_found = True
                 continue
             selected_link, container = self._card_link(time_node, source_info["url"], base_host)
-            if not selected_link:
-                continue
-            url = urljoin(source_info["url"], selected_link.get("href", ""))
-            if url in seen_urls:
-                continue
-            seen_urls.add(url)
-            title = selected_link.get_text(" ", strip=True)
-            summary = clean_html(str(container))[:1400] if container else ""
-            items.append(make_article(
-                url, title, source_info["name"], published, summary, source_info=source_info,
-            ))
+            if selected_link:
+                add(selected_link, container, published)
+
         for link in soup.select("a[href]")[:1200]:
             if not NewsParser._eligible_link(link, source_info["url"], base_host):
                 continue
-            url = urljoin(source_info["url"], link.get("href", ""))
+            url = urljoin(source_info["url"], link.get("href", "")).split("#", 1)[0]
             if url in seen_urls:
                 continue
             container = link
             published = None
-            summary = ""
             for _ in range(6):
                 if not container.parent or container.name == "body":
                     break
                 container = container.parent
-                summary = " ".join(container.get_text(" ", strip=True).split())[:2200]
-                published = parse_date(summary)
-                if published:
-                    break
+                candidate_text = " ".join(container.get_text(" ", strip=True).split())[:4000]
+                published = parse_date(candidate_text)
+                if not published:
+                    continue
+                candidates = container.select("h1 a[href], h2 a[href], h3 a[href], h4 a[href]") or [link]
+                valid = [candidate for candidate in candidates if NewsParser._eligible_link(candidate, source_info["url"], base_host)]
+                unique_urls = {urljoin(source_info["url"], candidate.get("href", "")).split("#", 1)[0] for candidate in valid}
+                if len(unique_urls) > 1:
+                    published = None
+                break
             if not published:
                 continue
             if not allowed_date(published):
                 old_found = True
                 continue
-            seen_urls.add(url)
-            items.append(make_article(
-                url, link.get_text(" ", strip=True), source_info["name"], published,
-                summary[:1400], source_info=source_info,
-            ))
+            add(link, container, published)
         return items, old_found
 
     @staticmethod
     def _eligible_link(link, base_url: str, base_host: str) -> bool:
         href = (link.get("href") or "").strip()
-        title = link.get_text(" ", strip=True)
+        title = clean_article_title(link.get_text(" ", strip=True))
         if len(title) < 18 or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            return False
+        if re.search(r"политик[аи]\s+конфиденциальности|дополнительные\s+услуги|личный\s+кабинет|оплатить|пользовательское\s+соглашение", title, re.I):
             return False
         absolute = urljoin(base_url, href)
         parsed = urlparse(absolute)
@@ -676,7 +801,11 @@ class NewsParser:
             return False
         if absolute.rstrip("/") == base_url.rstrip("/"):
             return False
-        return not re.search(r"/(?:tags?|categories?|authors?|users?|topics?|about|contacts?|privacy|policy|cookies?|login|register|members|sitemap)(?:/|$)", parsed.path, re.I)
+        return not re.search(
+            r"/(?:tags?|categories?|authors?|users?|topics?|about|contacts?|privacy|policy|cookies?|login|register|members|sitemap|services?|uslugi|dopolnitelnye-uslugi)(?:/|$|[.-])",
+            parsed.path,
+            re.I,
+        )
 
     @staticmethod
     def _card_link(time_node, base_url: str, base_host: str):
@@ -687,9 +816,47 @@ class NewsParser:
             container = container.parent
             candidates = container.select("h1 a[href], h2 a[href], h3 a[href], h4 a[href]") or container.select("a[href]")
             valid = [link for link in candidates if NewsParser._eligible_link(link, base_url, base_host)]
-            if valid:
+            unique_urls = {urljoin(base_url, link.get("href", "")).split("#", 1)[0] for link in valid}
+            if valid and len(unique_urls) == 1 and len(container.select("time")) <= 1:
                 return valid[0], container
         return None, None
+
+    async def _enrich_html_items(self, items: list[dict | None], source_info: dict) -> None:
+        base_host = urlparse(source_info["url"]).netloc.lower().removeprefix("www.")
+        enriched = 0
+        for item in items:
+            if not item or enriched >= config.HTML_ARTICLE_ENRICH_LIMIT:
+                continue
+            if urlparse(item["url"]).netloc.lower().removeprefix("www.") != base_host:
+                continue
+            enriched += 1
+            try:
+                response = await self.get(item["url"])
+                content, image = self._article_details(response.text, item["url"])
+                if image and not item.get("image_url"):
+                    item["image_url"] = image
+                if len(content) > max(160, len(item.get("content_text", ""))):
+                    item["content_text"] = content
+                    item["summary"] = smart_truncate(content, 700)
+                    result = classify(item["title"], item["summary"], content)
+                    item["content_type"] = result["content_type"]
+                    item["tags"] = result["tags"]
+            except Exception as exc:
+                logger.info("Article enrichment failed for %s: %s", item["url"], type(exc).__name__)
+
+    @staticmethod
+    def _article_details(text: str, article_url: str) -> tuple[str, str]:
+        soup = NewsParser._listing_soup(text)
+        meta = soup.select_one("meta[property='og:image'][content], meta[name='og:image'][content], meta[name='twitter:image'][content]")
+        image = public_image_url(meta.get("content", "") if meta else "", article_url)
+        root = soup.select_one(
+            "[itemprop='articleBody'], article .entry-content, article .article-content, "
+            "article .news-detail, article .detail_text, article .detail-text, main article, article"
+        )
+        content = structured_html_text(str(root)) if root else ""
+        if len(content) < 40:
+            content = ""
+        return content, image
 
     async def _backfill_habr(self, query: str, articles: dict[str, dict]) -> None:
         for page in range(1, config.BACKFILL_MAX_PAGES + 1):
