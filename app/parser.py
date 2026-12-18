@@ -67,11 +67,32 @@ def normalize_article_text(value: str, limit: int) -> str:
 def clean_article_title(value: str) -> str:
     title = html.unescape(" ".join((value or "").split()))
     title = re.sub(r"^(?:Copy of\s+)+", "", title, flags=re.I).strip()
-    title = re.sub(r"\s+\d{1,2}\s+[а-яё.]+\s+\d{4}\s*[.!?]*\s*$", "", title, flags=re.I)
-    title = re.sub(r"\s+\d{1,2}[.]\d{1,2}[.]\d{4}(?:г[.]?)?\s*[.!?]*\s*$", "", title, flags=re.I)
+    for pattern in (
+        r"\s+\d{1,2}\s+[а-яё.]+\s+\d{4}\s*[.!?]*\s*$",
+        r"\s+\d{1,2}[.]\d{1,2}[.]\d{4}(?:г[.]?)?\s*[.!?]*\s*$",
+    ):
+        match = re.search(pattern, title, flags=re.I)
+        if match and not re.search(r"(?:^|\s)(?:с|по|до|от|за|на|в|во|к|о|об|при)$", title[:match.start()].rstrip(), re.I):
+            title = title[:match.start()].rstrip()
     title = title.strip(" —–-")
     title = re.sub(r"([!?])[.]+$", r"\1", title)
     return re.sub(r"[.]{2,}$", ".", title).strip()
+
+
+def date_only_text(value: str) -> bool:
+    text = " ".join((value or "").split())
+    return bool(re.fullmatch(
+        r"(?:\d{4}-\d{2}-\d{2}(?:[T ][^ ]+)?|\d{1,2}[.]\d{1,2}[.]\d{4}(?:г[.]?)?|\d{1,2}\s+[а-яё.]+\s+\d{4})(?:\s*,?\s*\d{1,2}:\d{2})?",
+        text,
+        re.I,
+    ))
+
+
+def card_link_title(link) -> str:
+    title_node = link.select_one(".news-title, .article-title, .card-title, .entry-title, [itemprop='headline']")
+    if not title_node:
+        title_node = link.find_parent(["h1", "h2", "h3", "h4"])
+    return clean_article_title((title_node or link).get_text(" ", strip=True))
 
 
 def structured_html_text(value: str) -> str:
@@ -88,7 +109,10 @@ def structured_html_text(value: str) -> str:
 
 
 def public_image_url(value: str, base_url: str = "") -> str:
-    absolute = urljoin(base_url, html.unescape((value or "").strip()))
+    raw = html.unescape((value or "").strip())
+    if not raw:
+        return ""
+    absolute = urljoin(base_url, raw)
     parsed = urlparse(absolute)
     return absolute if parsed.scheme == "https" and parsed.netloc else ""
 
@@ -715,9 +739,14 @@ class NewsParser:
         if not container:
             return ""
         soup = BeautifulSoup(str(container), "html.parser")
-        for element in soup.select("h1, h2, h3, h4, time, [itemprop='datePublished'], .date, .news-date, .news-item-date"):
+        for element in soup.select(
+            "h1, h2, h3, h4, time, [itemprop='datePublished'], [itemprop='headline'], "
+            ".date, .news-date, .news-item-date, .news-title, .article-title, .card-title, .entry-title"
+        ):
             element.decompose()
         summary = structured_html_text(str(soup))
+        lines = [line for line in summary.split("\n") if line.strip() and not date_only_text(line)]
+        summary = "\n".join(lines)
         if title and summary.casefold().startswith(title.casefold()):
             summary = summary[len(title):].lstrip(" .:;—–-\n")
         return smart_truncate(summary, 1400)
@@ -732,7 +761,7 @@ class NewsParser:
 
         def add(link, container, published: str) -> None:
             url = urljoin(source_info["url"], link.get("href", "")).split("#", 1)[0]
-            title = clean_article_title(link.get_text(" ", strip=True))
+            title = card_link_title(link)
             key = title_key(title)
             if url in seen_urls or not key or key in seen_titles:
                 return
@@ -824,9 +853,11 @@ class NewsParser:
     async def _enrich_html_items(self, items: list[dict | None], source_info: dict) -> None:
         base_host = urlparse(source_info["url"]).netloc.lower().removeprefix("www.")
         enriched = 0
-        for item in items:
-            if not item or enriched >= config.HTML_ARTICLE_ENRICH_LIMIT:
-                continue
+        candidates = [item for item in items if item]
+        candidates.sort(key=lambda item: 0 if not item.get("summary", "").strip() or date_only_text(item.get("summary", "")) else 1)
+        for item in candidates:
+            if enriched >= config.HTML_ARTICLE_ENRICH_LIMIT:
+                break
             if urlparse(item["url"]).netloc.lower().removeprefix("www.") != base_host:
                 continue
             enriched += 1
@@ -835,7 +866,7 @@ class NewsParser:
                 content, image = self._article_details(response.text, item["url"])
                 if image and not item.get("image_url"):
                     item["image_url"] = image
-                if len(content) > max(160, len(item.get("content_text", ""))):
+                if len(content) >= 40:
                     item["content_text"] = content
                     item["summary"] = smart_truncate(content, 700)
                     result = classify(item["title"], item["summary"], content)
@@ -850,7 +881,7 @@ class NewsParser:
         meta = soup.select_one("meta[property='og:image'][content], meta[name='og:image'][content], meta[name='twitter:image'][content]")
         image = public_image_url(meta.get("content", "") if meta else "", article_url)
         root = soup.select_one(
-            "[itemprop='articleBody'], article .entry-content, article .article-content, "
+            "[itemprop='articleBody'], .news-content, article .entry-content, article .article-content, "
             "article .news-detail, article .detail_text, article .detail-text, main article, article"
         )
         content = structured_html_text(str(root)) if root else ""

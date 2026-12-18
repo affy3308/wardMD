@@ -20,6 +20,7 @@ STORED_SERVICE_PATH = re.compile(
     re.I,
 )
 TRANSLATION_REFRESH_VERSION = "pdf-glossary-v1"
+PARSER_REFRESH_VERSION = "televox-empty-previews-v1"
 TRANSLATION_REFRESH_TERMS = re.compile(
     r"(?<![0-9A-Za-z])(?:ZX Evolution|ZX Spectrum|Raspberry Pi|Home Assistant|MajorDoMo|Arduino|ESP32|ESP8266|Rust|MQTT|Modbus|KNX|Zigbee|Z-Wave|LoRaWAN|BACnet|Linux|Docker|PropTech|BMS|SCADA|IoT|API|SDK|Ported\s+to)(?![0-9A-Za-z])",
     re.I,
@@ -29,8 +30,13 @@ TRANSLATION_REFRESH_TERMS = re.compile(
 def clean_stored_title(value: str) -> str:
     title = html.unescape(" ".join((value or "").split()))
     title = re.sub(r"^(?:Copy of\s+)+", "", title, flags=re.I).strip()
-    title = re.sub(r"\s+\d{1,2}\s+[а-яё.]+\s+\d{4}\s*[.!?]*\s*$", "", title, flags=re.I)
-    title = re.sub(r"\s+\d{1,2}[.]\d{1,2}[.]\d{4}(?:г[.]?)?\s*[.!?]*\s*$", "", title, flags=re.I)
+    for pattern in (
+        r"\s+\d{1,2}\s+[а-яё.]+\s+\d{4}\s*[.!?]*\s*$",
+        r"\s+\d{1,2}[.]\d{1,2}[.]\d{4}(?:г[.]?)?\s*[.!?]*\s*$",
+    ):
+        match = re.search(pattern, title, flags=re.I)
+        if match and not re.search(r"(?:^|\s)(?:с|по|до|от|за|на|в|во|к|о|об|при)$", title[:match.start()].rstrip(), re.I):
+            title = title[:match.start()].rstrip()
     title = title.strip(" —–-")
     title = re.sub(r"([!?])[.]+$", r"\1", title)
     return re.sub(r"[.]{2,}$", ".", title).strip()
@@ -185,19 +191,33 @@ class Database:
                 )
                 inserted += max(cursor.rowcount, 0)
                 if cursor.rowcount == 0:
+                    existing = connection.execute(
+                        "SELECT id, title, title_key FROM articles WHERE url=? OR title_key=? LIMIT 1",
+                        (article["url"], key),
+                    ).fetchone()
+                    if not existing:
+                        continue
+                    stored_title = article["title"].strip()
+                    stored_key = key
+                    key_owner = connection.execute(
+                        "SELECT id FROM articles WHERE title_key=? AND id<>?", (key, existing["id"])
+                    ).fetchone()
+                    if key_owner:
+                        stored_title = existing["title"]
+                        stored_key = existing["title_key"]
                     connection.execute(
                         """
-                        UPDATE articles SET source=?, published_at=?, summary=?, country=?, language=?, scope=?,
+                        UPDATE articles SET title=?, title_key=?, source=?, published_at=?, summary=?, country=?, language=?, scope=?,
                             content_text=CASE WHEN length(?) > length(content_text) THEN ? ELSE content_text END,
                             content_type=?, tags_json=?, image_url=CASE WHEN ?<>'' THEN ? ELSE image_url END, updated_at=?
-                        WHERE url=? OR title_key=?
+                        WHERE id=?
                         """,
                         (
-                            article["source"], article["published_at"], article.get("summary", ""),
+                            stored_title, stored_key, article["source"], article["published_at"], article.get("summary", ""),
                             article.get("country", "RU"), language, scope, article.get("content_text", ""),
                             article.get("content_text", ""), article["content_type"],
                             json.dumps(article.get("tags", []), ensure_ascii=False),
-                            article.get("image_url", ""), article.get("image_url", ""), now, article["url"], key,
+                            article.get("image_url", ""), article.get("image_url", ""), now, existing["id"],
                         ),
                     )
             connection.commit()
@@ -473,6 +493,15 @@ class Database:
                 connection.execute(
                     "INSERT INTO settings(key, value) VALUES ('translation_refresh_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     (TRANSLATION_REFRESH_VERSION,),
+                )
+            parser_revision = connection.execute(
+                "SELECT value FROM settings WHERE key='parser_refresh_version'"
+            ).fetchone()
+            if not parser_revision or parser_revision["value"] != PARSER_REFRESH_VERSION:
+                connection.execute("DELETE FROM settings WHERE key='source_catalog_fingerprint'")
+                connection.execute(
+                    "INSERT INTO settings(key, value) VALUES ('parser_refresh_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (PARSER_REFRESH_VERSION,),
                 )
             connection.commit()
         return {"removed": removed, "updated": updated, "translation_requeued": translation_requeued}
