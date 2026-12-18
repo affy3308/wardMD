@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
+from app.article_text import display_preview
 from app.classifier import classify, title_key
 
 
@@ -20,7 +21,7 @@ STORED_SERVICE_PATH = re.compile(
     re.I,
 )
 TRANSLATION_REFRESH_VERSION = "pdf-glossary-v1"
-PARSER_REFRESH_VERSION = "strip-html-tables-v1"
+PARSER_REFRESH_VERSION = "compact-text-previews-v1"
 TRANSLATION_REFRESH_TERMS = re.compile(
     r"(?<![0-9A-Za-z])(?:ZX Evolution|ZX Spectrum|Raspberry Pi|Home Assistant|MajorDoMo|Arduino|ESP32|ESP8266|Rust|MQTT|Modbus|KNX|Zigbee|Z-Wave|LoRaWAN|BACnet|Linux|Docker|PropTech|BMS|SCADA|IoT|API|SDK|Ported\s+to)(?![0-9A-Za-z])",
     re.I,
@@ -168,6 +169,7 @@ class Database:
                 if not key:
                     continue
                 scope = article.get("scope") or ("russia" if article.get("country", "RU") == "RU" else "international")
+                summary = display_preview(article.get("summary", ""), article.get("content_text", ""))
                 language = article.get("language", "ru")
                 status = article.get("translation_status") or ("not_required" if language == "ru" else "pending")
                 cursor = connection.execute(
@@ -182,7 +184,7 @@ class Database:
                     """,
                     (
                         article["url"], article["title"].strip(), key, article["source"], article["published_at"],
-                        article.get("summary", ""), article.get("content_text", ""), article["content_type"],
+                        summary, article.get("content_text", ""), article["content_type"],
                         json.dumps(article.get("tags", []), ensure_ascii=False), article.get("country", "RU"),
                         language, scope, article.get("title_ru", ""), article.get("summary_ru", ""),
                         article.get("content_text_ru", ""), status, article.get("translation_error", ""),
@@ -207,7 +209,8 @@ class Database:
                         stored_key = existing["title_key"]
                     connection.execute(
                         """
-                        UPDATE articles SET title=?, title_key=?, source=?, published_at=?, summary=?, country=?, language=?, scope=?,
+                        UPDATE articles SET title=?, title_key=?, source=?, published_at=?,
+                            summary=CASE WHEN ?<>'' THEN ? ELSE summary END, country=?, language=?, scope=?,
                             content_text=CASE
                                 WHEN ? AND ?<>'' THEN ?
                                 WHEN length(?) > length(content_text) THEN ?
@@ -217,7 +220,7 @@ class Database:
                         WHERE id=?
                         """,
                         (
-                            stored_title, stored_key, article["source"], article["published_at"], article.get("summary", ""),
+                            stored_title, stored_key, article["source"], article["published_at"], summary, summary,
                             article.get("country", "RU"), language, scope,
                             bool(article.get("replace_content")), article.get("content_text", ""), article.get("content_text", ""),
                             article.get("content_text", ""), article.get("content_text", ""), article["content_type"],
@@ -268,14 +271,20 @@ class Database:
         with self.connect() as connection:
             total = connection.execute(f"SELECT COUNT(*) FROM articles WHERE {where}", params).fetchone()[0]
             rows = connection.execute(
-                f"""SELECT id, url, title, title_ru, source, published_at, summary, summary_ru,
+                f"""SELECT id, url, title, title_ru, source, published_at, summary, summary_ru, content_text, content_text_ru,
                            content_type, tags_json, country, language, scope, translation_status,
                            comment_count, comments_updated_at, comments_status, image_url
                     FROM articles WHERE {where}
                     ORDER BY published_at DESC, id DESC LIMIT ? OFFSET ?""",
                 (*params, page_size, (page - 1) * page_size),
             ).fetchall()
-        return {"items": [self._article(row) for row in rows], "total": total, "page": page, "page_size": page_size}
+        items = []
+        for row in rows:
+            item = self._article(row)
+            item["summary"] = display_preview(item["summary"], item.pop("content_text", ""))
+            item["summary_ru"] = display_preview(item["summary_ru"], item.pop("content_text_ru", ""))
+            items.append(item)
+        return {"items": items, "total": total, "page": page, "page_size": page_size}
 
     def comment_candidates(self, limit: int = 30) -> list[dict]:
         limit = max(1, min(100, int(limit)))
@@ -450,7 +459,7 @@ class Database:
         translation_requeued = 0
         with self.connect() as connection:
             rows = connection.execute(
-                "SELECT id, title, title_key, url, summary, content_text, content_type, tags_json FROM articles ORDER BY id"
+                "SELECT id, title, title_key, url, summary, summary_ru, content_text, content_text_ru, content_type, tags_json FROM articles ORDER BY id"
             ).fetchall()
             existing_keys = {row["title_key"] for row in rows}
             for row in rows:
@@ -466,15 +475,18 @@ class Database:
                     existing_keys.discard(row["title_key"])
                     removed += 1
                     continue
-                result = classify(title, row["summary"], row["content_text"])
+                summary = display_preview(row["summary"], row["content_text"])
+                summary_ru = display_preview(row["summary_ru"], row["content_text_ru"])
+                result = classify(title, summary, row["content_text"])
                 tags_json = json.dumps(result["tags"], ensure_ascii=False)
                 if (
                     row["title"] != title or row["title_key"] != key
+                    or row["summary"] != summary or row["summary_ru"] != summary_ru
                     or row["content_type"] != result["content_type"] or row["tags_json"] != tags_json
                 ):
                     connection.execute(
-                        "UPDATE articles SET title=?, title_key=?, content_type=?, tags_json=?, updated_at=? WHERE id=?",
-                        (title, key, result["content_type"], tags_json, utc_now(), row["id"]),
+                        "UPDATE articles SET title=?, title_key=?, summary=?, summary_ru=?, content_type=?, tags_json=?, updated_at=? WHERE id=?",
+                        (title, key, summary, summary_ru, result["content_type"], tags_json, utc_now(), row["id"]),
                     )
                     existing_keys.discard(row["title_key"])
                     existing_keys.add(key)
@@ -527,7 +539,7 @@ class Database:
             connection.execute(
                 """UPDATE articles SET title_ru=?, summary_ru=?, content_text_ru=?,
                    translation_status='translated', translation_error='', updated_at=? WHERE id=?""",
-                (title_ru.strip(), summary_ru.strip(), content_text_ru.strip(), utc_now(), article_id),
+                (title_ru.strip(), display_preview(summary_ru, content_text_ru), content_text_ru.strip(), utc_now(), article_id),
             )
 
     def fail_translation(self, article_id: int, error: str) -> None:
