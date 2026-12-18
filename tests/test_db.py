@@ -129,6 +129,37 @@ class DatabaseTests(unittest.TestCase):
         self.db.save_articles([retro])
         self.assertEqual(self.db.list_articles({"source": "Ретро-блог"})["items"][0]["image_url"], "https://example.com/retro-new.jpg")
 
+    def test_reclassify_removes_stored_service_pages_and_cleans_titles(self):
+        service = article(2, "Дополнительные услуги", "https://televox.online/novosti/dopolnitelnye-uslugi.html")
+        cabinet = article(3, "Личный кабинет", "https://televox.online/cabinet")
+        service_path = article(4, "Информация для абонентов", "https://televox.online/dopolnitelnye-uslugi/")
+        dated = article(5, "Новая домофония 16 декабря 2026", "https://televox.online/novosti/real.html")
+        legitimate = article(6, "Дополнительные услуги для умного дома: обзор", "https://televox.online/novosti/review.html")
+        self.db.save_articles([service, cabinet, service_path, dated, legitimate])
+        result = self.db.reclassify_existing()
+        self.assertEqual(result["removed"], 3)
+        remaining = self.db.list_articles({})["items"]
+        self.assertEqual({item["title"] for item in remaining}, {"Новая домофония", legitimate["title"]})
+
+    def test_reclassify_requeues_only_outdated_technical_translations_once(self):
+        technical = foreign_article()
+        technical.update(title="Heroes II Ported to the ZX Evolution", url="https://example.com/zx")
+        regular = foreign_article()
+        regular.update(title="A new smart home sensor", url="https://example.com/sensor")
+        self.db.save_articles([technical, regular])
+        self.db.save_translation(1, "Heroes II войдёт в ZX Evolution", "Старый перевод", "Старый текст")
+        self.db.save_translation(2, "Новый датчик умного дома", "Перевод", "Текст")
+        first = self.db.reclassify_existing()
+        self.assertEqual(first["translation_requeued"], 1)
+        rows = {item["id"]: item for item in self.db.list_articles({"scope": "international"})["items"]}
+        self.assertEqual(rows[1]["translation_status"], "pending")
+        self.assertEqual(rows[1]["title_ru"], "")
+        self.assertEqual(rows[2]["translation_status"], "translated")
+        self.db.save_translation(1, "Heroes II портировано на ZX Evolution", "Новый перевод", "Новый текст")
+        second = self.db.reclassify_existing()
+        self.assertEqual(second["translation_requeued"], 0)
+        self.assertEqual(self.db.list_articles({"ids": [1]})["items"][0]["title_ru"], "Heroes II портировано на ZX Evolution")
+
     def test_comments_are_deduplicated_updated_and_limited(self):
         self.db.save_articles([article(), article(2, "Домофон и СКУД", "https://habr.com/ru/post/2/")])
         comments = [{
