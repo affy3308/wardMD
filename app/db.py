@@ -20,7 +20,7 @@ STORED_SERVICE_PATH = re.compile(
     re.I,
 )
 TRANSLATION_REFRESH_VERSION = "pdf-glossary-v1"
-PARSER_REFRESH_VERSION = "televox-empty-previews-v1"
+PARSER_REFRESH_VERSION = "strip-html-tables-v1"
 TRANSLATION_REFRESH_TERMS = re.compile(
     r"(?<![0-9A-Za-z])(?:ZX Evolution|ZX Spectrum|Raspberry Pi|Home Assistant|MajorDoMo|Arduino|ESP32|ESP8266|Rust|MQTT|Modbus|KNX|Zigbee|Z-Wave|LoRaWAN|BACnet|Linux|Docker|PropTech|BMS|SCADA|IoT|API|SDK|Ported\s+to)(?![0-9A-Za-z])",
     re.I,
@@ -208,14 +208,19 @@ class Database:
                     connection.execute(
                         """
                         UPDATE articles SET title=?, title_key=?, source=?, published_at=?, summary=?, country=?, language=?, scope=?,
-                            content_text=CASE WHEN length(?) > length(content_text) THEN ? ELSE content_text END,
+                            content_text=CASE
+                                WHEN ? AND ?<>'' THEN ?
+                                WHEN length(?) > length(content_text) THEN ?
+                                ELSE content_text
+                            END,
                             content_type=?, tags_json=?, image_url=CASE WHEN ?<>'' THEN ? ELSE image_url END, updated_at=?
                         WHERE id=?
                         """,
                         (
                             stored_title, stored_key, article["source"], article["published_at"], article.get("summary", ""),
-                            article.get("country", "RU"), language, scope, article.get("content_text", ""),
-                            article.get("content_text", ""), article["content_type"],
+                            article.get("country", "RU"), language, scope,
+                            bool(article.get("replace_content")), article.get("content_text", ""), article.get("content_text", ""),
+                            article.get("content_text", ""), article.get("content_text", ""), article["content_type"],
                             json.dumps(article.get("tags", []), ensure_ascii=False),
                             article.get("image_url", ""), article.get("image_url", ""), now, existing["id"],
                         ),
