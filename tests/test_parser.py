@@ -152,6 +152,22 @@ class ParserTests(unittest.TestCase):
         self.assertIn("Публикуем новые тарифы", content)
         self.assertEqual(image, "")
 
+    def test_article_details_remove_table_dumps_and_keep_meaningful_prose(self):
+        html = """<div class='news-content'>
+        <p>Уважаемые абоненты! С 12 января изменится абонентская плата из-за роста затрат на инфраструктуру.</p>
+        <p>Благодарим за понимание.</p>
+        <blockquote><div><table><tr><th>Тариф</th><th>Новая абонентская плата с 12.01.2027</th></tr>
+        <tr><td>Эталон</td><td>990</td></tr><tr><td>Идеальный</td><td>1 320</td></tr>
+        <tr><td>Умный двор</td><td>770</td></tr></table></div></blockquote>
+        <p>Юридические лица могут уточнить стоимость услуг в рамках своего договора.</p></div>"""
+        content, _ = NewsParser._article_details(html, "https://televox.online/novosti/tariffs.html")
+        self.assertIn("С 12 января изменится абонентская плата", content)
+        self.assertIn("Благодарим за понимание", content)
+        self.assertIn("уточнить стоимость услуг", content)
+        self.assertNotIn("Эталон", content)
+        self.assertNotIn("1 320", content)
+        self.assertNotIn("Новая абонентская плата", content)
+
     def test_article_details_extract_og_image_and_clean_structured_body(self):
         html = """<html><head><meta property='og:image' content='/images/bms.jpg'></head><body>
         <header>Телефон и личный кабинет</header><main><article><div class='article-content'>
@@ -224,6 +240,7 @@ class HtmlEnrichmentTests(unittest.IsolatedAsyncioTestCase):
         await parser._enrich_html_items(items, source)
         self.assertIn("С 12 января изменяется стоимость", items[0]["summary"])
         self.assertNotIn("11 декабря 2026", items[0]["summary"])
+        self.assertTrue(items[0]["replace_content"])
 
 
 class TelegramFallbackTests(unittest.IsolatedAsyncioTestCase):
