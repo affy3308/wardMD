@@ -86,6 +86,18 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.json()["items"][0]["image_url"], "https://example.com/preview.jpg")
         self.assertIn("img-src 'self' data: https:", response.headers["content-security-policy"])
 
+    def test_cards_render_text_without_external_images(self):
+        script = (main.STATIC_DIR / "app.js").read_text(encoding="utf-8")
+        self.assertIn("node.append(top, title, originalTitle, summary, tags, actions);", script)
+        self.assertNotIn("article.image_url", script)
+        self.assertNotIn("article-preview", script)
+        self.assertNotIn('createElement("img")', script)
+        styles = (main.STATIC_DIR / "styles.css").read_text(encoding="utf-8")
+        self.assertNotIn(".article-preview", styles)
+        home = self.client.get("/")
+        self.assertIn('/static/app.js?v=20261221-no-images', home.text)
+        self.assertIn('/static/styles.css?v=20261221-no-images', home.text)
+
     def test_source_catalog_includes_configured_sources_with_zero_articles(self):
         response = self.client.get("/api/sources")
         self.assertEqual(response.status_code, 200)
