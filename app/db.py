@@ -243,17 +243,38 @@ class Database:
         if filters.get("to_date"):
             clauses.append("published_at < ?")
             params.append(filters["to_date"])
-        if filters.get("content_type") == "hobby":
-            clauses.append("EXISTS (SELECT 1 FROM json_each(articles.tags_json) WHERE json_each.value = 'ретро_и_хобби')")
-        elif filters.get("content_type") in {"industry", "ux"}:
-            clauses.append("content_type = ?")
-            params.append(filters["content_type"])
-        if filters.get("source"):
-            clauses.append("source = ?")
-            params.append(str(filters["source"]).strip())
-        if filters.get("tag"):
-            clauses.append("EXISTS (SELECT 1 FROM json_each(articles.tags_json) WHERE json_each.value = ?)")
-            params.append(filters["tag"])
+        raw_content_types = filters.get("content_type", []) or []
+        if isinstance(raw_content_types, str):
+            raw_content_types = [raw_content_types]
+        content_types = list(dict.fromkeys(
+            value for value in raw_content_types if value in {"industry", "ux", "hobby"}
+        ))
+        if content_types:
+            regular_types = [value for value in content_types if value != "hobby"]
+            type_clauses = []
+            if regular_types:
+                type_clauses.append(f"content_type IN ({','.join('?' for _ in regular_types)})")
+                params.extend(regular_types)
+            if "hobby" in content_types:
+                type_clauses.append("EXISTS (SELECT 1 FROM json_each(articles.tags_json) WHERE json_each.value = 'ретро_и_хобби')")
+            clauses.append("(" + " OR ".join(type_clauses) + ")")
+        raw_sources = filters.get("source", []) or []
+        if isinstance(raw_sources, str):
+            raw_sources = [raw_sources]
+        sources = list(dict.fromkeys(str(value).strip() for value in raw_sources if str(value).strip()))
+        if sources:
+            clauses.append(f"source IN ({','.join('?' for _ in sources)})")
+            params.extend(sources)
+        raw_tags = filters.get("tag", []) or []
+        if isinstance(raw_tags, str):
+            raw_tags = [raw_tags]
+        tags = list(dict.fromkeys(str(value).strip() for value in raw_tags if str(value).strip()))
+        if tags:
+            tag_clauses = []
+            for value in tags:
+                tag_clauses.append("EXISTS (SELECT 1 FROM json_each(articles.tags_json) WHERE json_each.value = ?)")
+                params.append(value)
+            clauses.append("(" + " OR ".join(tag_clauses) + ")")
         if filters.get("q"):
             clauses.append("(title LIKE ? OR summary LIKE ? OR content_text LIKE ? OR title_ru LIKE ? OR summary_ru LIKE ? OR content_text_ru LIKE ?)")
             query = f"%{filters['q'].strip()}%"

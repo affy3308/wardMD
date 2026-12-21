@@ -476,9 +476,9 @@ async def api_articles(
     period: str = "year",
     scope: str = "all",
     month: str | None = None,
-    content_type: str = "all",
-    source: str = "",
-    tag: str = "",
+    content_type: list[str] = Query(default=[]),
+    source: list[str] = Query(default=[]),
+    tag: list[str] = Query(default=[]),
     q: str = "",
     favorite_ids: str = "",
     page: int = Query(1, ge=1),
@@ -505,7 +505,10 @@ async def api_articles(
             ids = list(dict.fromkeys(int(value) for value in favorite_ids.split(",") if value.strip()))[:500]
         except ValueError as exc:
             raise HTTPException(400, "Неверный список избранного") from exc
-    result = await asyncio.to_thread(db.list_articles, {"from_date": from_date, "to_date": to_date, "scope": scope, "content_type": content_type, "source": source[:200], "tag": tag, "q": q[:200], "page": page, "ids": ids})
+    content_types = list(dict.fromkeys(value for value in content_type if value in {"industry", "ux", "hobby"}))
+    sources = list(dict.fromkeys(value.strip()[:200] for value in source if value.strip()))[:100]
+    tags = list(dict.fromkeys(value.strip()[:100] for value in tag if value.strip()))[:30]
+    result = await asyncio.to_thread(db.list_articles, {"from_date": from_date, "to_date": to_date, "scope": scope, "content_type": content_types, "source": sources, "tag": tags, "q": q[:200], "page": page, "ids": ids})
     return result
 
 
