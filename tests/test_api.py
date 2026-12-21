@@ -86,6 +86,21 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.json()["items"][0]["image_url"], "https://example.com/preview.jpg")
         self.assertIn("img-src 'self' data: https:", response.headers["content-security-policy"])
 
+    def test_article_filters_accept_multiple_values(self):
+        main.db.save_articles([
+            {"url": "https://example.com/1", "title": "Первая новость", "source": "Телевокс", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Анонс", "content_text": "Текст", "content_type": "industry", "tags": ["железо_и_датчики"]},
+            {"url": "https://example.com/2", "title": "Вторая новость", "source": "RamNet", "published_at": "2026-05-11T12:00:00+00:00", "summary": "Анонс", "content_text": "Текст", "content_type": "ux", "tags": ["протоколы_и_DIY"]},
+            {"url": "https://example.com/3", "title": "Третья новость", "source": "Другой", "published_at": "2026-05-12T12:00:00+00:00", "summary": "Анонс", "content_text": "Текст", "content_type": "industry", "tags": ["разное"]},
+        ])
+        response = self.client.get(
+            "/api/articles?source=Телевокс&source=RamNet"
+            "&content_type=industry&content_type=ux"
+            "&tag=железо_и_датчики&tag=протоколы_и_DIY"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["total"], 2)
+        self.assertEqual({item["source"] for item in response.json()["items"]}, {"Телевокс", "RamNet"})
+
     def test_cards_render_text_without_external_images(self):
         script = (main.STATIC_DIR / "app.js").read_text(encoding="utf-8")
         self.assertIn("node.append(top, title, originalTitle, summary, tags, actions);", script)
@@ -95,8 +110,20 @@ class ApiTests(unittest.TestCase):
         styles = (main.STATIC_DIR / "styles.css").read_text(encoding="utf-8")
         self.assertNotIn(".article-preview", styles)
         home = self.client.get("/")
-        self.assertIn('/static/app.js?v=20261221-no-images', home.text)
-        self.assertIn('/static/styles.css?v=20261221-no-images', home.text)
+        self.assertIn('/static/app.js?v=20261221-multi-filters', home.text)
+        self.assertIn('/static/styles.css?v=20261221-multi-filters', home.text)
+
+    def test_frontend_supports_multiple_filters(self):
+        script = (main.STATIC_DIR / "app.js").read_text(encoding="utf-8")
+        self.assertIn('params.append("content_type", value)', script)
+        self.assertIn('params.append("source", value)', script)
+        self.assertIn('params.append("tag", value)', script)
+        self.assertIn('checkbox.type = "checkbox"', script)
+        home = self.client.get("/")
+        self.assertIn('id="clear-sources"', home.text)
+        self.assertIn('id="apply-sources"', home.text)
+        self.assertIn('Тип контента <small>можно несколько</small>', home.text)
+        self.assertIn('Категории <small>можно несколько</small>', home.text)
 
     def test_source_catalog_includes_configured_sources_with_zero_articles(self):
         response = self.client.get("/api/sources")

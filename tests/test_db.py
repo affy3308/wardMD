@@ -203,6 +203,23 @@ class DatabaseTests(unittest.TestCase):
         self.db.save_articles([retro])
         self.assertEqual(self.db.list_articles({"source": "Ретро-блог"})["items"][0]["image_url"], "https://example.com/retro-new.jpg")
 
+    def test_multiple_source_type_and_tag_filters_use_or_within_each_group(self):
+        regular = article()
+        foreign = foreign_article()
+        retro = article(3, "Heroes of Might and Magic II для ZX Evolution", "https://example.com/retro")
+        retro.update(source="Ретро-блог", content_type="industry", tags=["ретро_и_хобби"])
+        self.db.save_articles([regular, foreign, retro])
+        selected = self.db.list_articles({
+            "source": ["Хабр", "International"],
+            "content_type": ["ux", "industry"],
+            "tag": ["протоколы_и_DIY", "железо_и_датчики"],
+        })
+        self.assertEqual({item["source"] for item in selected["items"]}, {"Хабр", "International"})
+        types = self.db.list_articles({"content_type": ["ux", "hobby"]})
+        self.assertEqual({item["source"] for item in types["items"]}, {"Хабр", "Ретро-блог"})
+        sources = self.db.list_articles({"source": ["Хабр", "Ретро-блог"]})
+        self.assertEqual({item["source"] for item in sources["items"]}, {"Хабр", "Ретро-блог"})
+
     def test_reclassify_removes_stored_service_pages_and_cleans_titles(self):
         service = article(2, "Дополнительные услуги", "https://televox.online/novosti/dopolnitelnye-uslugi.html")
         cabinet = article(3, "Личный кабинет", "https://televox.online/cabinet")
