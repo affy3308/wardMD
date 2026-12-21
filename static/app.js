@@ -157,15 +157,7 @@ function articleElement(article) {
   favorite.setAttribute("aria-pressed", String(state.favorites.has(article.id)));
   favorite.addEventListener("click", () => { toggleFavorite(article.id, favorite); favorite.textContent = state.favorites.has(article.id) ? "★ В избранном" : "☆ В избранное"; });
   actions.append(original, favorite);
-  node.append(top);
-  if (typeof article.image_url === "string" && article.image_url.startsWith("https://")) {
-    const preview = document.createElement("a"); preview.className = "article-preview"; preview.href = article.url; preview.target = "_blank"; preview.rel = "noopener"; preview.setAttribute("aria-label", "Открыть оригинал материала");
-    preview.addEventListener("click", () => setRead(article.id, true));
-    const image = document.createElement("img"); image.src = article.image_url; image.alt = ""; image.loading = "lazy"; image.decoding = "async"; image.referrerPolicy = "no-referrer";
-    image.addEventListener("error", () => preview.remove(), { once: true });
-    preview.append(image); node.append(preview);
-  }
-  node.append(title, originalTitle, summary, tags, actions);
+  node.append(top, title, originalTitle, summary, tags, actions);
   const comments = commentsElement(article);
   if (comments) node.append(comments);
   return node;
