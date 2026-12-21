@@ -8,8 +8,8 @@
   <title>WardMD — PropTech радар</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/fonts/fonts.css">
-  <link rel="stylesheet" href="/static/styles.css?v=20261221-no-images">
-  <script src="/static/app.js?v=20261221-no-images" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=20261221-multi-filters">
+  <script src="/static/app.js?v=20261221-multi-filters" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -51,16 +51,16 @@
         <input class="month-input" id="month-input" type="month" min="2026-01" hidden aria-label="Месяц публикации">
       </div>
       <div class="filter-group">
-        <span class="filter-label">Тип контента</span>
+        <span class="filter-label">Тип контента <small>можно несколько</small></span>
         <div class="segmented vertical" id="type-filter">
-          <button type="button" data-type="all" class="active">Все материалы</button>
+          <button type="button" data-type="" class="active">Все материалы</button>
           <button type="button" data-type="industry">Индустрия и железо</button>
           <button type="button" data-type="ux">Опыт людей и UX</button>
           <button type="button" data-type="hobby">Ретро / хобби</button>
         </div>
       </div>
       <div class="filter-group">
-        <span class="filter-label">Категории</span>
+        <span class="filter-label">Категории <small>можно несколько</small></span>
         <div class="tag-filter" id="tag-filter">
           <button type="button" data-tag="" class="active">Все категории</button>
           <button type="button" data-tag="proptech_и_девелопмент">#proptech_и_девелопмент</button>
@@ -232,6 +232,11 @@
       <span id="sources-dialog-count" role="status">Загрузка…</span>
     </div>
     <div class="sources-catalog" id="sources-catalog"></div>
+    <div class="dialog-actions">
+      <span id="sources-selection" role="status">Все источники</span>
+      <button class="button" id="clear-sources" type="button">Сбросить</button>
+      <button class="button button-primary" id="apply-sources" type="button">Показать материалы</button>
+    </div>
   </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

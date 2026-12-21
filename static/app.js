@@ -7,12 +7,13 @@ const storage = {
   set(key, value) { localStorage.setItem(key, JSON.stringify(value)); },
 };
 const state = {
-  period: "year", scope: "all", month: "", type: "all", source: "", tag: "", q: "", page: 1, pageSize: 40,
+  period: "year", scope: "all", month: "", selectedTypes: [], selectedSources: [], selectedTags: [], q: "", page: 1, pageSize: 40,
   total: 0, articles: [], read: new Set(storage.get("wardmd:read")), favorites: new Set(storage.get("wardmd:fav")),
   favoritesOnly: false, loading: false, summary: "", status: null, sources: [],
 };
 let searchTimer;
 let toastTimer;
+let articlesRequest = 0;
 
 function escapeText(value) { return String(value ?? ""); }
 function showToast(message, error = false) {
@@ -127,9 +128,10 @@ function articleElement(article) {
   kind.className = `content-kind ${retro ? "hobby" : article.content_type}`;
   kind.textContent = retro ? "Ретро / хобби" : article.content_type === "ux" ? "Опыт / UX" : "Индустрия / железо";
   const source = document.createElement("button"); source.type = "button"; source.className = "source-filter";
-  source.textContent = article.source; source.title = `Показать материалы: ${article.source}`;
-  source.setAttribute("aria-pressed", String(state.source === article.source));
-  source.addEventListener("click", () => selectSource(article.source));
+  source.textContent = article.source; source.title = `Добавить или убрать источник: ${article.source}`;
+  source.dataset.source = article.source;
+  source.setAttribute("aria-pressed", String(state.selectedSources.includes(article.source)));
+  source.addEventListener("click", () => toggleSource(article.source));
   const date = document.createElement("time"); date.className = "article-date"; date.dateTime = article.published_at; date.textContent = formatDate(article.published_at);
   top.append(kind);
   if (article.scope === "international") {
@@ -180,43 +182,74 @@ function renderLoading() {
     item.append(line); container.append(item);
   }
 }
-function selectSource(source) {
-  state.source = source || ""; state.page = 1;
-  updateActiveFilter(); loadArticles(); loadStatus();
+function syncFilterButtons() {
+  [["type", state.selectedTypes], ["tag", state.selectedTags]].forEach(([kind, selected]) => {
+    $$(`#${kind}-filter button`).forEach((button) => {
+      const value = button.dataset[kind];
+      const active = value ? selected.includes(value) : selected.length === 0;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+  });
+  $$(".source-filter").forEach((button) => {
+    if (button.dataset.source) button.setAttribute("aria-pressed", String(state.selectedSources.includes(button.dataset.source)));
+  });
+  $("#sources-selection").textContent = state.selectedSources.length ? `Выбрано источников: ${state.selectedSources.length}` : "Все источники";
+}
+function toggleSource(source) {
+  const index = state.selectedSources.indexOf(source);
+  if (index >= 0) state.selectedSources.splice(index, 1); else state.selectedSources.push(source);
+  state.page = 1;
+  syncFilterButtons(); renderSources(); updateActiveFilter(); loadArticles();
+}
+function clearSelectedSources() {
+  state.selectedSources = []; state.page = 1;
+  syncFilterButtons(); renderSources(); updateActiveFilter(); loadArticles();
 }
 function queryString() {
-  const params = new URLSearchParams({ period: state.period, scope: state.scope, content_type: state.type, source: state.source, tag: state.tag, q: state.q, page: state.page });
+  const params = new URLSearchParams({ period: state.period, scope: state.scope, q: state.q, page: state.page });
+  state.selectedTypes.forEach((value) => params.append("content_type", value));
+  state.selectedSources.forEach((value) => params.append("source", value));
+  state.selectedTags.forEach((value) => params.append("tag", value));
   if (state.period === "month" && state.month) params.set("month", state.month);
   if (state.favoritesOnly) params.set("favorite_ids", [...state.favorites].join(","));
   return params;
 }
 async function loadArticles() {
+  const request = ++articlesRequest;
   if (state.favoritesOnly && state.favorites.size === 0) {
-    state.articles = []; state.total = 0; renderArticles(); return;
+    state.articles = []; state.total = 0; state.loading = false; renderArticles(); updateReadCount(); return;
   }
   state.loading = true; renderLoading(); updateReadCount();
   try {
     const data = await api(`/api/articles?${queryString()}`);
+    if (request !== articlesRequest) return;
     state.articles = data.items; state.total = data.total; state.page = data.page;
     renderArticles();
   } catch (error) {
+    if (request !== articlesRequest) return;
     state.articles = []; state.total = 0; renderArticles(); showToast(error.message, true);
-  } finally { state.loading = false; updateReadCount(); }
+  } finally {
+    if (request === articlesRequest) { state.loading = false; updateReadCount(); }
+  }
 }
 function updateActiveFilter() {
   const parts = [];
   if (state.q) parts.push(`Поиск: ${state.q}`);
-  if (state.source) parts.push(`Источник: ${state.source}`);
-  if (state.tag) parts.push(`#${state.tag}`);
+  if (state.selectedSources.length) parts.push(`Источники: ${state.selectedSources.join(", ")}`);
+  if (state.selectedTypes.length) {
+    const labels = { industry: "Индустрия и железо", ux: "Опыт людей и UX", hobby: "Ретро / хобби" };
+    parts.push(`Типы: ${state.selectedTypes.map((value) => labels[value]).join(", ")}`);
+  }
+  if (state.selectedTags.length) parts.push(state.selectedTags.map((value) => `#${value}`).join(" "));
   if (state.favoritesOnly) parts.push("Только избранное");
   const node = $("#active-filter"); node.hidden = parts.length === 0; node.textContent = parts.join(" · ");
 }
 function resetFilters() {
-  state.period = "year"; state.month = ""; state.type = "all"; state.source = ""; state.tag = ""; state.q = ""; state.page = 1; state.favoritesOnly = false;
+  state.period = "year"; state.month = ""; state.selectedTypes = []; state.selectedSources = []; state.selectedTags = []; state.q = ""; state.page = 1; state.favoritesOnly = false;
   $("#search-input").value = ""; $("#month-input").value = ""; $("#month-input").hidden = true; $("#favorites-only").checked = false;
   $$("#period-filter button").forEach((button) => button.classList.toggle("active", button.dataset.period === "year"));
-  $$("#type-filter button").forEach((button) => button.classList.toggle("active", button.dataset.type === "all"));
-  $$("#tag-filter button").forEach((button) => button.classList.toggle("active", button.dataset.tag === ""));
+  syncFilterButtons(); renderSources();
   updateActiveFilter(); loadArticles(); loadStatus();
 }
 async function loadStatus() {
@@ -244,8 +277,9 @@ async function loadStatus() {
     const sources = $("#source-list"); sources.replaceChildren();
     visibleSources.forEach((source) => {
       const row = document.createElement("button"); row.type = "button"; row.className = "source-row source-filter";
-      row.title = `Показать материалы: ${source.source}`; row.setAttribute("aria-pressed", String(state.source === source.source));
-      row.addEventListener("click", () => selectSource(source.source));
+      row.title = `Добавить или убрать источник: ${source.source}`; row.dataset.source = source.source;
+      row.setAttribute("aria-pressed", String(state.selectedSources.includes(source.source)));
+      row.addEventListener("click", () => toggleSource(source.source));
       const name = document.createElement("span"); name.textContent = source.source;
       const count = document.createElement("b"); count.textContent = source.count;
       row.append(name, count); sources.append(row);
@@ -263,11 +297,15 @@ function renderSources() {
   catalog.replaceChildren();
   $("#sources-dialog-count").textContent = `${items.length} из ${state.sources.length}`;
   items.forEach((source) => {
-    const row = document.createElement("a");
+    const row = document.createElement("div");
     row.className = "source-catalog-row";
-    row.href = source.url;
-    row.target = "_blank";
-    row.rel = "noopener";
+    const label = document.createElement("label");
+    label.className = "source-catalog-select";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = state.selectedSources.includes(source.name);
+    checkbox.setAttribute("aria-label", `Выбрать источник ${source.name}`);
+    checkbox.addEventListener("change", () => toggleSource(source.name));
     const main = document.createElement("span");
     main.className = "source-catalog-main";
     const name = document.createElement("strong");
@@ -276,9 +314,15 @@ function renderSources() {
     const geography = source.scope === "russia" ? "Россия" : "Другие страны";
     meta.textContent = `${geography} · ${source.kind_label} · ${source.country}`;
     main.append(name, meta);
-    const count = document.createElement("b");
+    label.append(checkbox, main);
+    const count = document.createElement("a");
+    count.className = "source-catalog-count";
+    count.href = source.url;
+    count.target = "_blank";
+    count.rel = "noopener";
     count.textContent = `${source.count} материалов`;
-    row.append(main, count);
+    count.setAttribute("aria-label", `${source.name}: открыть сайт источника`);
+    row.append(label, count);
     catalog.append(row);
   });
   if (!items.length) {
@@ -306,6 +350,7 @@ function openDialog(dialog) {
   dialog.showModal(); syncDialogLock();
 }
 function openSources() {
+  syncFilterButtons();
   openDialog($("#sources-dialog"));
   loadSources();
 }
@@ -458,6 +503,16 @@ function openSubscription() {
   updateSubscriptionLink();
   openDialog($("#subscription-dialog"));
 }
+function toggleChoice(kind, value) {
+  const key = kind === "type" ? "selectedTypes" : "selectedTags";
+  if (!value) state[key] = [];
+  else {
+    const index = state[key].indexOf(value);
+    if (index >= 0) state[key].splice(index, 1); else state[key].push(value);
+  }
+  state.page = 1;
+  syncFilterButtons(); updateActiveFilter(); loadArticles();
+}
 
 $("#scope-tabs").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-scope]"); if (!button || button.dataset.scope === state.scope) return;
@@ -481,8 +536,8 @@ $("#period-filter").addEventListener("click", (event) => {
   loadArticles();
 });
 $("#month-input").addEventListener("change", (event) => { state.month = event.target.value; state.page = 1; if (state.month) loadArticles(); });
-$("#type-filter").addEventListener("click", (event) => { const button = event.target.closest("button[data-type]"); if (!button) return; state.type = button.dataset.type; state.page = 1; $$("#type-filter button").forEach((item) => item.classList.toggle("active", item === button)); loadArticles(); });
-$("#tag-filter").addEventListener("click", (event) => { const button = event.target.closest("button[data-tag]"); if (!button) return; state.tag = button.dataset.tag; state.page = 1; $$("#tag-filter button").forEach((item) => item.classList.toggle("active", item === button)); updateActiveFilter(); loadArticles(); });
+$("#type-filter").addEventListener("click", (event) => { const button = event.target.closest("button[data-type]"); if (!button) return; toggleChoice("type", button.dataset.type); });
+$("#tag-filter").addEventListener("click", (event) => { const button = event.target.closest("button[data-tag]"); if (!button) return; toggleChoice("tag", button.dataset.tag); });
 $("#search-input").addEventListener("input", (event) => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.q = event.target.value.trim(); state.page = 1; updateActiveFilter(); loadArticles(); }, 350); });
 $("#favorites-only").addEventListener("change", (event) => { state.favoritesOnly = event.target.checked; state.page = 1; updateActiveFilter(); loadArticles(); });
 $("#reset-filters").addEventListener("click", resetFilters); $("#empty-reset").addEventListener("click", resetFilters);
@@ -497,6 +552,8 @@ $("#open-sources").addEventListener("click", openSources);
 $("#close-sources").addEventListener("click", () => $("#sources-dialog").close());
 $("#sources-dialog").addEventListener("click", (event) => { if (event.target === $("#sources-dialog")) $("#sources-dialog").close(); });
 $("#sources-search").addEventListener("input", renderSources);
+$("#clear-sources").addEventListener("click", clearSelectedSources);
+$("#apply-sources").addEventListener("click", () => $("#sources-dialog").close());
 $("#open-subscription").addEventListener("click", openSubscription);
 $("#close-subscription").addEventListener("click", () => $("#subscription-dialog").close());
 $("#subscription-dialog").addEventListener("click", (event) => { if (event.target === $("#subscription-dialog")) $("#subscription-dialog").close(); });
@@ -504,5 +561,6 @@ $("#subscription-form").addEventListener("change", updateSubscriptionLink);
 $("#subscription-link").addEventListener("click", updateSubscriptionLink);
 $$("dialog").forEach((dialog) => dialog.addEventListener("close", syncDialogLock));
 
+syncFilterButtons();
 updateReadCount();
 Promise.all([loadStatus(), loadArticles()]);
