@@ -265,6 +265,13 @@ class Database:
         if sources:
             clauses.append(f"source IN ({','.join('?' for _ in sources)})")
             params.extend(sources)
+        raw_excluded_sources = filters.get("exclude_source", []) or []
+        if isinstance(raw_excluded_sources, str):
+            raw_excluded_sources = [raw_excluded_sources]
+        excluded_sources = list(dict.fromkeys(str(value).strip() for value in raw_excluded_sources if str(value).strip()))
+        if excluded_sources:
+            clauses.append(f"source NOT IN ({','.join('?' for _ in excluded_sources)})")
+            params.extend(excluded_sources)
         raw_tags = filters.get("tag", []) or []
         if isinstance(raw_tags, str):
             raw_tags = [raw_tags]

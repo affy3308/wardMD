@@ -478,6 +478,7 @@ async def api_articles(
     month: str | None = None,
     content_type: list[str] = Query(default=[]),
     source: list[str] = Query(default=[]),
+    exclude_source: list[str] = Query(default=[]),
     tag: list[str] = Query(default=[]),
     q: str = "",
     favorite_ids: str = "",
@@ -507,8 +508,9 @@ async def api_articles(
             raise HTTPException(400, "Неверный список избранного") from exc
     content_types = list(dict.fromkeys(value for value in content_type if value in {"industry", "ux", "hobby"}))
     sources = list(dict.fromkeys(value.strip()[:200] for value in source if value.strip()))[:100]
+    excluded_sources = list(dict.fromkeys(value.strip()[:200] for value in exclude_source if value.strip()))[:100]
     tags = list(dict.fromkeys(value.strip()[:100] for value in tag if value.strip()))[:30]
-    result = await asyncio.to_thread(db.list_articles, {"from_date": from_date, "to_date": to_date, "scope": scope, "content_type": content_types, "source": sources, "tag": tags, "q": q[:200], "page": page, "ids": ids})
+    result = await asyncio.to_thread(db.list_articles, {"from_date": from_date, "to_date": to_date, "scope": scope, "content_type": content_types, "source": sources, "exclude_source": excluded_sources, "tag": tags, "q": q[:200], "page": page, "ids": ids})
     return result
 
 
