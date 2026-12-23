@@ -220,6 +220,17 @@ class DatabaseTests(unittest.TestCase):
         sources = self.db.list_articles({"source": ["Хабр", "Ретро-блог"]})
         self.assertEqual({item["source"] for item in sources["items"]}, {"Хабр", "Ретро-блог"})
 
+    def test_source_exclusion_combines_with_inclusion(self):
+        self.db.save_articles([article(), foreign_article()])
+        excluded = self.db.list_articles({"exclude_source": ["International"]})
+        self.assertEqual([item["source"] for item in excluded["items"]], ["Хабр"])
+        combined = self.db.list_articles({
+            "source": ["Хабр", "International"], "exclude_source": ["International"],
+        })
+        self.assertEqual([item["source"] for item in combined["items"]], ["Хабр"])
+        legacy = self.db.list_articles({"exclude_source": "Хабр"})
+        self.assertEqual([item["source"] for item in legacy["items"]], ["International"])
+
     def test_reclassify_removes_stored_service_pages_and_cleans_titles(self):
         service = article(2, "Дополнительные услуги", "https://televox.online/novosti/dopolnitelnye-uslugi.html")
         cabinet = article(3, "Личный кабинет", "https://televox.online/cabinet")

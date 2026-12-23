@@ -101,6 +101,18 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.json()["total"], 2)
         self.assertEqual({item["source"] for item in response.json()["items"]}, {"Телевокс", "RamNet"})
 
+    def test_article_filters_exclude_sources(self):
+        main.db.save_articles([
+            {"url": "https://example.com/1", "title": "Первая новость", "source": "Телевокс", "published_at": "2026-05-10T12:00:00+00:00", "summary": "Анонс", "content_text": "Текст", "content_type": "industry", "tags": []},
+            {"url": "https://example.com/2", "title": "Вторая новость", "source": "RamNet", "published_at": "2026-05-11T12:00:00+00:00", "summary": "Анонс", "content_text": "Текст", "content_type": "industry", "tags": []},
+            {"url": "https://example.com/3", "title": "Третья новость", "source": "Другой", "published_at": "2026-05-12T12:00:00+00:00", "summary": "Анонс", "content_text": "Текст", "content_type": "industry", "tags": []},
+        ])
+        excluded = self.client.get("/api/articles?exclude_source=Телевокс&exclude_source=RamNet")
+        self.assertEqual(excluded.status_code, 200)
+        self.assertEqual([item["source"] for item in excluded.json()["items"]], ["Другой"])
+        combined = self.client.get("/api/articles?source=Телевокс&source=RamNet&exclude_source=RamNet")
+        self.assertEqual([item["source"] for item in combined.json()["items"]], ["Телевокс"])
+
     def test_cards_render_text_without_external_images(self):
         script = (main.STATIC_DIR / "app.js").read_text(encoding="utf-8")
         self.assertIn("node.append(top, title, originalTitle, summary, tags, actions);", script)
@@ -110,15 +122,18 @@ class ApiTests(unittest.TestCase):
         styles = (main.STATIC_DIR / "styles.css").read_text(encoding="utf-8")
         self.assertNotIn(".article-preview", styles)
         home = self.client.get("/")
-        self.assertIn('/static/app.js?v=20261221-multi-filters', home.text)
-        self.assertIn('/static/styles.css?v=20261221-multi-filters', home.text)
+        self.assertIn('/static/app.js?v=20261223-source-exclusions', home.text)
+        self.assertIn('/static/styles.css?v=20261223-source-exclusions', home.text)
 
     def test_frontend_supports_multiple_filters(self):
         script = (main.STATIC_DIR / "app.js").read_text(encoding="utf-8")
         self.assertIn('params.append("content_type", value)', script)
         self.assertIn('params.append("source", value)', script)
+        self.assertIn('params.append("exclude_source", value)', script)
         self.assertIn('params.append("tag", value)', script)
         self.assertIn('checkbox.type = "checkbox"', script)
+        self.assertIn('function toggleSourceExclusion(source)', script)
+        self.assertIn('exclude.className = "source-catalog-exclude"', script)
         home = self.client.get("/")
         self.assertIn('id="clear-sources"', home.text)
         self.assertIn('id="apply-sources"', home.text)

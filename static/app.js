@@ -7,7 +7,7 @@ const storage = {
   set(key, value) { localStorage.setItem(key, JSON.stringify(value)); },
 };
 const state = {
-  period: "year", scope: "all", month: "", selectedTypes: [], selectedSources: [], selectedTags: [], q: "", page: 1, pageSize: 40,
+  period: "year", scope: "all", month: "", selectedTypes: [], selectedSources: [], excludedSources: [], selectedTags: [], q: "", page: 1, pageSize: 40,
   total: 0, articles: [], read: new Set(storage.get("wardmd:read")), favorites: new Set(storage.get("wardmd:fav")),
   favoritesOnly: false, loading: false, summary: "", status: null, sources: [],
 };
@@ -194,22 +194,37 @@ function syncFilterButtons() {
   $$(".source-filter").forEach((button) => {
     if (button.dataset.source) button.setAttribute("aria-pressed", String(state.selectedSources.includes(button.dataset.source)));
   });
-  $("#sources-selection").textContent = state.selectedSources.length ? `Выбрано источников: ${state.selectedSources.length}` : "Все источники";
+  const selection = [];
+  if (state.selectedSources.length) selection.push(`Выбрано: ${state.selectedSources.length}`);
+  if (state.excludedSources.length) selection.push(`исключено: ${state.excludedSources.length}`);
+  $("#sources-selection").textContent = selection.join(" · ") || "Все источники";
 }
 function toggleSource(source) {
   const index = state.selectedSources.indexOf(source);
-  if (index >= 0) state.selectedSources.splice(index, 1); else state.selectedSources.push(source);
+  if (index >= 0) state.selectedSources.splice(index, 1);
+  else {
+    state.selectedSources.push(source);
+    state.excludedSources = state.excludedSources.filter((item) => item !== source);
+  }
+  state.page = 1;
+  syncFilterButtons(); renderSources(); updateActiveFilter(); loadArticles();
+}
+function toggleSourceExclusion(source) {
+  const index = state.excludedSources.indexOf(source);
+  state.selectedSources = state.selectedSources.filter((item) => item !== source);
+  if (index >= 0) state.excludedSources.splice(index, 1); else state.excludedSources.push(source);
   state.page = 1;
   syncFilterButtons(); renderSources(); updateActiveFilter(); loadArticles();
 }
 function clearSelectedSources() {
-  state.selectedSources = []; state.page = 1;
+  state.selectedSources = []; state.excludedSources = []; state.page = 1;
   syncFilterButtons(); renderSources(); updateActiveFilter(); loadArticles();
 }
 function queryString() {
   const params = new URLSearchParams({ period: state.period, scope: state.scope, q: state.q, page: state.page });
   state.selectedTypes.forEach((value) => params.append("content_type", value));
   state.selectedSources.forEach((value) => params.append("source", value));
+  state.excludedSources.forEach((value) => params.append("exclude_source", value));
   state.selectedTags.forEach((value) => params.append("tag", value));
   if (state.period === "month" && state.month) params.set("month", state.month);
   if (state.favoritesOnly) params.set("favorite_ids", [...state.favorites].join(","));
@@ -237,6 +252,7 @@ function updateActiveFilter() {
   const parts = [];
   if (state.q) parts.push(`Поиск: ${state.q}`);
   if (state.selectedSources.length) parts.push(`Источники: ${state.selectedSources.join(", ")}`);
+  if (state.excludedSources.length) parts.push(`Исключено: ${state.excludedSources.join(", ")}`);
   if (state.selectedTypes.length) {
     const labels = { industry: "Индустрия и железо", ux: "Опыт людей и UX", hobby: "Ретро / хобби" };
     parts.push(`Типы: ${state.selectedTypes.map((value) => labels[value]).join(", ")}`);
@@ -246,7 +262,7 @@ function updateActiveFilter() {
   const node = $("#active-filter"); node.hidden = parts.length === 0; node.textContent = parts.join(" · ");
 }
 function resetFilters() {
-  state.period = "year"; state.month = ""; state.selectedTypes = []; state.selectedSources = []; state.selectedTags = []; state.q = ""; state.page = 1; state.favoritesOnly = false;
+  state.period = "year"; state.month = ""; state.selectedTypes = []; state.selectedSources = []; state.excludedSources = []; state.selectedTags = []; state.q = ""; state.page = 1; state.favoritesOnly = false;
   $("#search-input").value = ""; $("#month-input").value = ""; $("#month-input").hidden = true; $("#favorites-only").checked = false;
   $$("#period-filter button").forEach((button) => button.classList.toggle("active", button.dataset.period === "year"));
   syncFilterButtons(); renderSources();
@@ -315,6 +331,8 @@ function renderSources() {
     meta.textContent = `${geography} · ${source.kind_label} · ${source.country}`;
     main.append(name, meta);
     label.append(checkbox, main);
+    const actions = document.createElement("div");
+    actions.className = "source-catalog-actions";
     const count = document.createElement("a");
     count.className = "source-catalog-count";
     count.href = source.url;
@@ -322,7 +340,17 @@ function renderSources() {
     count.rel = "noopener";
     count.textContent = `${source.count} материалов`;
     count.setAttribute("aria-label", `${source.name}: открыть сайт источника`);
-    row.append(label, count);
+    const excluded = state.excludedSources.includes(source.name);
+    const exclude = document.createElement("button");
+    exclude.type = "button";
+    exclude.className = "source-catalog-exclude";
+    exclude.textContent = excluded ? "Вернуть" : "Исключить";
+    exclude.setAttribute("aria-pressed", String(excluded));
+    exclude.setAttribute("aria-label", `${excluded ? "Вернуть" : "Исключить"} источник ${source.name}`);
+    exclude.addEventListener("click", () => toggleSourceExclusion(source.name));
+    actions.append(count, exclude);
+    row.classList.toggle("excluded", excluded);
+    row.append(label, actions);
     catalog.append(row);
   });
   if (!items.length) {
